@@ -45,6 +45,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -64,6 +65,7 @@ import androidx.tv.material3.Text
 import com.openstation.launcher.station.TvChannelShelf
 import com.openstation.launcher.station.TvChannelsRepository
 import com.openstation.launcher.station.TvRecommendationItem
+import com.openstation.launcher.station.TvRecommendationKind
 import com.openstation.launcher.ui.components.AliceOrbCanvas
 import com.openstation.launcher.ui.components.HomeEqWidget
 import com.openstation.launcher.ui.components.TvActionButton
@@ -508,18 +510,28 @@ fun HomeAliceScreen(
                             }
                         } else Modifier
 
-                        if (TvChannelsRepository.isLandscapeCard(item, shelf)) {
-                            TvChannelCard(
-                                item = item,
-                                modifier = focusMod,
-                                onClick = { onLaunchRecommendation(item) }
-                            )
-                        } else {
-                            MoviePosterCard(
-                                item = item,
-                                modifier = focusMod,
-                                onClick = { onLaunchRecommendation(item) }
-                            )
+                        when {
+                            item.kind == TvRecommendationKind.CHANNEL -> {
+                                TvChannelCard(
+                                    item = item,
+                                    modifier = focusMod,
+                                    onClick = { onLaunchRecommendation(item) }
+                                )
+                            }
+                            TvChannelsRepository.isLandscapeCard(item, shelf) -> {
+                                LandscapeProgramCard(
+                                    item = item,
+                                    modifier = focusMod,
+                                    onClick = { onLaunchRecommendation(item) }
+                                )
+                            }
+                            else -> {
+                                MoviePosterCard(
+                                    item = item,
+                                    modifier = focusMod,
+                                    onClick = { onLaunchRecommendation(item) }
+                                )
+                            }
                         }
                     }
                 }
@@ -799,6 +811,84 @@ private fun MoviePosterCard(
 
 @Composable
 private fun TvChannelCard(
+    item: TvRecommendationItem,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val palette = LocalOpenStationPalette.current
+    val thumbBmp = rememberUrlImageBitmap(item.imageUri)
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(120.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(16.dp)),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.07f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = palette.surface1,
+            contentColor = palette.textPrimary,
+            focusedContainerColor = palette.surface2,
+            focusedContentColor = palette.textPrimary
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, palette.border.copy(alpha = 0.75f))),
+            focusedBorder = Border(BorderStroke(2.dp, palette.focusBorder))
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surface2.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbBmp != null) {
+                    Image(
+                        bitmap = thumbBmp,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.High,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(5.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.LiveTv,
+                        contentDescription = null,
+                        tint = palette.secondaryAccent.copy(alpha = 0.8f),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeProgramCard(
     item: TvRecommendationItem,
     modifier: Modifier = Modifier,
     onClick: () -> Unit

@@ -3,8 +3,8 @@
     "device":  "yandexstation_2",
     "version":  "2.0.3",
     "autonomous":  true,
-    "changelog":  "OpenStation Max v2.0.3 (OpenStation-next) — форк с улучшенным распознаванием речи и защитой персоны, OTA перенастроены на Angel666/OpenStation-next.",
-    "buildTimeUtc":  "2026-12-18T19:39:06Z",
+    "changelog":  "OpenStation Max v2.0.3 — кнопка «Вернуть заводской misc» в веб-панели и на ТВ. Восстанавливается только сохранённый аппаратный профиль. Добавлены проверка резервной копии и подтверждение перед перезагрузкой. Если профиль не удалось определить, доступен ручной выбор. Пропажа звука сама по себе больше не служит основанием для рекомендации TI.",
+    "buildTimeUtc":  "2026-12-18T20:24:09Z",
     "files":  {
                   "daemon":  {
                                  "fileName":  "openstationd",
@@ -21,7 +21,7 @@
                   "launcher":  {
                                    "fileName":  "OpenStationLauncher.apk",
                                    "size":  42063602,
-                                   "sha256":  "b7e7156974998521d3942c6e90b3c0f2209a57f17c55c434eb9c37bc87a97bdb",
+                                   "sha256":  "3aa782b3ebf28bcfc60d29332b5d378ba9aadf561e4c95d711b382049a55a6b8",
                                    "url":  "https://github.com/Angel666/OpenStation-next/releases/download/v2.0.3/OpenStationLauncher.apk"
                                },
                   "ime":  {
