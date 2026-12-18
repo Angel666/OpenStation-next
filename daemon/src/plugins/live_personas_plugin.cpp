@@ -246,11 +246,10 @@ void LivePersonasPlugin::build_profile_locked(const personas::Persona& p, Assist
     ap.voice_name = p.voice_name;
     ap.system_prompt = personas::profile_prompt(p, session_memory_ ? memory_text_locked() : "");
     ap.temperature = p.temperature;
-    ap.follow_up_sec = std::clamp(follow_up_, 4, 18);
+    ap.follow_up_sec = std::clamp(follow_up_, 0, 18);
     ap.human_speech = human_speech_;
     ap.affective_dialog = affective_;
-    ap.vocabulary = {"смени персонажа", "позови", "следующий персонаж"};
-    for (const auto& item : all_locked()) ap.vocabulary.push_back(item.name);
+    ap.vocabulary = {p.name};
 }
 
 json::Value LivePersonasPlugin::apply_active(std::map<std::string, json::Value>& settings, bool do_greet,
@@ -323,7 +322,7 @@ bool LivePersonasPlugin::on_init(const std::map<std::string, json::Value>& setti
         affective_ = setting_bool(settings, "affectiveDialog", true);
         session_memory_ = setting_bool(settings, "sessionMemory", true);
         keep_wake_ = setting_bool(settings, "keepWakeWordOnSwitch", true);
-        follow_up_ = std::clamp(setting_int(settings, "followUpSec", 8), 4, 18);
+        follow_up_ = std::clamp(setting_int(settings, "followUpSec", 4), 0, 18);
         active_id_ = setting_str(settings, "activePersona", "alice_live");
         if (have_custom) load_custom_from(custom_arr);
     }
@@ -375,7 +374,7 @@ bool LivePersonasPlugin::on_settings_changed(std::map<std::string, json::Value>&
         affective_ = setting_bool(io_settings, "affectiveDialog", affective_);
         session_memory_ = setting_bool(io_settings, "sessionMemory", session_memory_);
         keep_wake_ = setting_bool(io_settings, "keepWakeWordOnSwitch", keep_wake_);
-        follow_up_ = std::clamp(setting_int(io_settings, "followUpSec", follow_up_), 4, 18);
+        follow_up_ = std::clamp(setting_int(io_settings, "followUpSec", follow_up_), 0, 18);
         const std::string wanted = setting_str(io_settings, "activePersona", active_id_);
         if (find_locked(wanted)) active_id_ = wanted;
         io_settings["activePersona"] = Value::make_str(active_id_);
@@ -546,7 +545,7 @@ json::Value LivePersonasPlugin::on_action(const std::string& action_id, const js
             if (args.get("affectiveDialog")) affective_ = args.get("affectiveDialog")->as_bool(true);
             if (args.get("sessionMemory")) session_memory_ = args.get("sessionMemory")->as_bool(true);
             if (args.get("keepWakeWordOnSwitch")) keep_wake_ = args.get("keepWakeWordOnSwitch")->as_bool(true);
-            if (args.get("followUpSec")) follow_up_ = std::clamp(args.get("followUpSec")->as_int(8), 4, 18);
+            if (args.get("followUpSec")) follow_up_ = std::clamp(args.get("followUpSec")->as_int(4), 0, 18);
             settings["humanSpeech"] = Value::make_bool(human_speech_);
             settings["affectiveDialog"] = Value::make_bool(affective_);
             settings["sessionMemory"] = Value::make_bool(session_memory_);

@@ -2054,7 +2054,7 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
     iat["mode"] = Value::make_str("VERBATIM");
     Value voc = Value::make_arr();
     static const char* const kVocab[] = {
-        "Алиса", "Джарвис", "Пятница", "Макс", "Яндекс Музыка", "Моя волна", "избранное", "мне нравится", "любимые треки",
+        "Алиса", "Яндекс Музыка", "Моя волна", "избранное", "мне нравится", "любимые треки",
         "включи", "поставь", "выключи таймер", "останови таймер", "выключи будильник", "погромче", "потише",
         "стоп", "хватит", "пауза", "дальше", "назад", "следующий", "предыдущий", "трек", "песня", "музыка",
         "погода", "новости", "громкость", "таймер", "будильник", "OpenStation",
@@ -2070,12 +2070,11 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
         }
         vocab.push_back(w);
     };
-    add_vocab(custom_nm);
-    add_vocab("смени персонажа");
-    add_vocab("позови");
     if (profile_active) {
         add_vocab(profile.name);
         for (const auto& w : profile.vocabulary) add_vocab(w);
+    } else {
+        add_vocab(custom_nm);
     }
     for (const auto* w : kVocab) add_vocab(w);
     for (const auto& w : vocab) voc.push(Value::make_str(w));
@@ -2655,6 +2654,21 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                             res = json::Value::make_obj();
                             res["ok"] = json::Value::make_bool(false);
                             res["error"] = json::Value::make_str("Отключать микрофон можно только по прямой просьбе выключить микрофон.");
+                        } else if (name == "switch_persona" && !should_allow_ai_persona_switch(turn_user_snap, last_user_snap)) {
+                            LOGW("Assistant", "Blocked spontaneous switch_persona without explicit user request");
+                            res = json::Value::make_obj();
+                            res["ok"] = json::Value::make_bool(false);
+                            res["error"] = json::Value::make_str("Переключать персонажа можно только по прямой просьбе пользователя (например: «смени персонажа» или «позови Алису»).");
+                        } else if (name == "set_assistant_name" && !should_allow_ai_rename(turn_user_snap, last_user_snap)) {
+                            LOGW("Assistant", "Blocked spontaneous set_assistant_name without explicit user request");
+                            res = json::Value::make_obj();
+                            res["ok"] = json::Value::make_bool(false);
+                            res["error"] = json::Value::make_str("Менять имя и слово активации можно только по прямой просьбе пользователя.");
+                        } else if (name == "set_assistant_voice" && !should_allow_ai_voice_change(turn_user_snap, last_user_snap)) {
+                            LOGW("Assistant", "Blocked spontaneous set_assistant_voice without explicit user request");
+                            res = json::Value::make_obj();
+                            res["ok"] = json::Value::make_bool(false);
+                            res["error"] = json::Value::make_str("Менять голос можно только по прямой просьбе пользователя.");
                         } else {
                             SessionToolCallScope tool_scope;
                             res = cb_.execute_tool ? cb_.execute_tool(name, args) : json::Value::make_obj();
@@ -3104,10 +3118,10 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                     initial_voice_ms = std::max(initial_voice_ms, cur_voice_ms);
                     listen_idle_since = now;
                 }
-                const bool recent_speech = (cur_speech_ms > 0 && (now_ms - cur_speech_ms) <= 3000) ||
-                                           (cur_voice_ms > 0 && (now_ms - cur_voice_ms) <= 3000);
+                const bool recent_speech = (cur_speech_ms > initial_speech_ms && (now_ms - cur_speech_ms) <= 2500) ||
+                                           (cur_voice_ms > initial_voice_ms && (now_ms - cur_voice_ms) <= 2500);
                 const bool waiting_reply = turn_closed_ms > 0 && model_audio_ms < turn_closed_ms &&
-                                           (now_ms - turn_closed_ms) <= 8000;
+                                           (now_ms - turn_closed_ms) <= 5000;
                 if (!remote_recording_.load() && listening_deadline_expired(now - listen_idle_since, now - listen_unconfirmed_since,
                                                cfg_snap.follow_up_sec, had_interaction,
                                                !speaking_now && (recent_speech || waiting_reply))) {

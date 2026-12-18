@@ -320,8 +320,8 @@ void WakeWordEngine::worker_loop() {
         }
 
         const float sens_norm = std::clamp(cur.mic_sensitivity, 10, 100) / 100.0f;
-        const float vad_thr = std::clamp(0.32f - sens_norm * 0.20f, 0.10f, 0.35f);
-        const float eff_kws_thr = std::clamp(cur.threshold * (0.95f - sens_norm * 0.35f), 0.09f, 0.35f);
+        const float vad_thr = std::clamp(0.42f - sens_norm * 0.16f, 0.22f, 0.45f);
+        const float eff_kws_thr = std::clamp(cur.threshold * (1.08f - sens_norm * 0.18f), 0.14f, 0.45f);
 
         SherpaOnnxVadModelConfig vad_cfg {};
         memset(&vad_cfg, 0, sizeof(vad_cfg));
@@ -734,7 +734,7 @@ void WakeWordEngine::worker_loop() {
                         kws_active = true;
                         music_cont_wins = 0;
                     }
-                    hangover_wins = 30; // ~960 ms KWS tail across syllables ("а-ли-са") and playback stop
+                    hangover_wins = 20; // ~640 ms KWS tail across syllables ("а-ли-са") and playback stop
                     g_sherpa.streamAccept(kws_stream, 16000, win, static_cast<int32_t>(kVadWin));
                     fed_current = true;
                     if (continuous_audio) {

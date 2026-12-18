@@ -3540,6 +3540,7 @@ int main(int argc, char** argv) {
             save_cfg(c);
             res["ok"] = Value::make_bool(true);
             res["route"] = Value::make_str(route);
+            res["stopSession"] = Value::make_bool(true);
             return res;
         }
 
@@ -4488,6 +4489,7 @@ int main(int argc, char** argv) {
                 &extra, /*allow_assistant_domains=*/true, &g_stop);
             if (r.body.get("ok") && r.body.get("ok")->as_bool(false)) {
                 leds.trigger_task_icon("sparkle", 80, 220, 255, 3600);
+                r.body["stopSession"] = Value::make_bool(true);
             }
             return r.body;
         }
@@ -4512,8 +4514,12 @@ int main(int argc, char** argv) {
             std::string err;
             bool ok = zigbee.control_device(target, command, value, &err);
             res["ok"] = Value::make_bool(ok);
-            if (!ok) res["error"] = Value::make_str(err.empty() ? "zigbee_control_failed" : err);
-            else leds.trigger_task_icon("sparkle", 0, 220, 180, 3200);
+            if (!ok) {
+                res["error"] = Value::make_str(err.empty() ? "zigbee_control_failed" : err);
+            } else {
+                leds.trigger_task_icon("sparkle", 0, 220, 180, 3200);
+                res["stopSession"] = Value::make_bool(true);
+            }
             return res;
         }
 

@@ -168,6 +168,70 @@ inline bool should_allow_ai_mic_mute(bool requested_mute,
     return has_explicit_mic(turn_user_text) || has_explicit_mic(last_user_text);
 }
 
+// Guard against Gemini spontaneously switching personas on misheard names or background chatter.
+inline bool should_allow_ai_persona_switch(const std::string& turn_user_text,
+                                           const std::string& last_user_text) {
+    auto has_explicit_switch = [](const std::string& raw) -> bool {
+        if (raw.empty()) return false;
+        const std::string lo = ascii_and_ru_lower(raw);
+        return lo.find("персонаж") != std::string::npos ||
+               lo.find("позови") != std::string::npos ||
+               lo.find("переключись на") != std::string::npos ||
+               lo.find("переключи на") != std::string::npos ||
+               lo.find("верни алису") != std::string::npos ||
+               lo.find("верни лизу") != std::string::npos ||
+               lo.find("верни джарвиса") != std::string::npos ||
+               lo.find("верни макса") != std::string::npos ||
+               lo.find("верни демона") != std::string::npos ||
+               lo.find("верни комика") != std::string::npos ||
+               lo.find("верни симбиота") != std::string::npos ||
+               lo.find("switch persona") != std::string::npos ||
+               lo.find("change persona") != std::string::npos ||
+               lo.find("next persona") != std::string::npos;
+    };
+    return has_explicit_switch(turn_user_text) || has_explicit_switch(last_user_text);
+}
+
+// Guard against Gemini spontaneously renaming the assistant / changing wake word.
+inline bool should_allow_ai_rename(const std::string& turn_user_text,
+                                   const std::string& last_user_text) {
+    auto has_explicit_rename = [](const std::string& raw) -> bool {
+        if (raw.empty()) return false;
+        const std::string lo = ascii_and_ru_lower(raw);
+        return lo.find("тебя зовут") != std::string::npos ||
+               lo.find("тебя теперь зовут") != std::string::npos ||
+               lo.find("будут звать") != std::string::npos ||
+               lo.find("называй себя") != std::string::npos ||
+               lo.find("называйся") != std::string::npos ||
+               lo.find("откликайся на") != std::string::npos ||
+               lo.find("смени имя") != std::string::npos ||
+               lo.find("поменяй имя") != std::string::npos ||
+               lo.find("измени имя") != std::string::npos ||
+               lo.find("новое имя") != std::string::npos ||
+               lo.find("переименуй") != std::string::npos ||
+               lo.find("слово активации") != std::string::npos ||
+               lo.find("ключевое слово") != std::string::npos ||
+               lo.find("ключевую фразу") != std::string::npos ||
+               lo.find("rename") != std::string::npos ||
+               lo.find("change name") != std::string::npos ||
+               lo.find("wake word") != std::string::npos;
+    };
+    return has_explicit_rename(turn_user_text) || has_explicit_rename(last_user_text);
+}
+
+// Guard against spontaneous voice changes without explicit user request.
+inline bool should_allow_ai_voice_change(const std::string& turn_user_text,
+                                         const std::string& last_user_text) {
+    auto has_explicit_voice = [](const std::string& raw) -> bool {
+        if (raw.empty()) return false;
+        const std::string lo = ascii_and_ru_lower(raw);
+        return lo.find("голос") != std::string::npos ||
+               lo.find("тембр") != std::string::npos ||
+               contains_word_ascii(lo, "voice");
+    };
+    return has_explicit_voice(turn_user_text) || has_explicit_voice(last_user_text);
+}
+
 // Wake-word interruption during Speaking/Thinking runs on the VQE-cleaned
 // stream (with Sherpa playback-echo suppression) and must not be gated by
 // !playback_active on raw energy, while staying disabled without hardware VQE.

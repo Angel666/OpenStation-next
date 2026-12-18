@@ -13,9 +13,9 @@ inline bool listening_deadline_expired(std::chrono::steady_clock::duration idle,
     // Once a dialogue has started, bounded speech/reply grace prevents sleeping mid-sentence before
     // server inputTranscription catches up, while stationary noise remains capped.
     int unconfirmed_sec = had_interaction ? std::max(6, wait_sec + 2)
-                                          : std::max(12, wait_sec * 2);
+                                          : std::max(10, wait_sec + 4);
     if (user_speaking) {
-        unconfirmed_sec = std::max(unconfirmed_sec, had_interaction ? 18 : 24);
+        unconfirmed_sec = std::max(unconfirmed_sec, had_interaction ? 11 : 14);
     }
     return idle >= std::chrono::seconds(wait_sec) ||
            unconfirmed >= std::chrono::seconds(unconfirmed_sec);

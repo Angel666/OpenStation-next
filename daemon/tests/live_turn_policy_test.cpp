@@ -92,6 +92,19 @@ int main() {
     assert(should_allow_ai_mic_mute(true, "Выключи МИКРОФОН пожалуйста", ""));
     assert(should_allow_ai_mic_mute(true, "", "mute the mic"));
 
+    // AI persona/name/voice guards: block spontaneous switching on misheard names or chatter.
+    assert(!should_allow_ai_persona_switch("", ""));
+    assert(!should_allow_ai_persona_switch("Алиса включи свет", "Лиза привет"));
+    assert(should_allow_ai_persona_switch("Смени персонажа на Джарвиса", ""));
+    assert(should_allow_ai_persona_switch("", "позови Алису"));
+    assert(should_allow_ai_persona_switch("Переключись на Макса", ""));
+    assert(!should_allow_ai_rename("", ""));
+    assert(!should_allow_ai_rename("Алиса, ты Полина?", "Вот как разрешили"));
+    assert(should_allow_ai_rename("Тебя теперь зовут Пятница", ""));
+    assert(should_allow_ai_rename("", "смени имя на Джарвис"));
+    assert(!should_allow_ai_voice_change("Погромче пожалуйста", "Лиза"));
+    assert(should_allow_ai_voice_change("Поменяй голос на мужской", ""));
+
     // Wake-word interruption requires VQE audio during Speaking/Thinking,
     // without depending on an idle-mic silence window.
     assert(!should_allow_wake_interrupt(false, true));
