@@ -325,6 +325,14 @@ void FramebufferHw::stop() {
         flush_fb(fb5_);
         close_fb(fb5_);
     }
+    if (lux_fd_ >= 0) {
+        ::close(lux_fd_);
+        lux_fd_ = -1;
+    }
+    if (temp_fd_ >= 0) {
+        ::close(temp_fd_);
+        temp_fd_ = -1;
+    }
 }
 
 void FramebufferHw::update_config(const LedRingConfig& ring_cfg, const LedScreenConfig& screen_cfg) {
@@ -817,33 +825,77 @@ bool FramebufferHw::write_backlight(const std::string& bl_path, int value, int m
 }
 
 void FramebufferHw::poll_sensors() {
-    // IIO indices depend on probe order. Prefer the usual path, then look
-    // for the Max ambient light sensor if another device was registered first.
-    auto read_lux = [&](const std::string& dir) {
-        std::string raw;
-        double lux;
-        if (!read_trimmed_file(dir + "/in_intensity_input", raw) || !parse_ambient_lux(raw, lux))
-            return false;
-        last_lux_.store(lux);
-        return true;
+    auto read_fd_trimmed = [](int fd, std::string& out) -> bool {
+        if (fd < 0) return false;
+        if (lseek(fd, 0, SEEK_SET) < 0) return false;
+        char buf[64];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        if (n <= 0) return false;
+        buf[n] = '\0';
+        std::string s(buf);
+        while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
+            s.pop_back();
+        }
+        out = std::move(s);
+        return !out.empty();
     };
-    const std::string base = "/sys/bus/iio/devices/iio:device";
-    bool measured = read_lux(base + "0");
-    if (!measured) {
-        for (int i = 1; i < 8; ++i) {
-            const auto dir = base + std::to_string(i);
-            std::string name;
-            if (read_trimmed_file(dir + "/name", name) && name == "ltr308als01" && read_lux(dir)) {
-                measured = true;
-                break;
+
+    const auto now = std::chrono::steady_clock::now();
+    bool measured = false;
+    std::string raw;
+    double lux = 0.0;
+    if (lux_fd_ >= 0) {
+        if (read_fd_trimmed(lux_fd_, raw) && parse_ambient_lux(raw, lux)) {
+            last_lux_.store(lux);
+            measured = true;
+        } else {
+            ::close(lux_fd_);
+            lux_fd_ = -1;
+        }
+    }
+
+    if (lux_fd_ < 0 &&
+        (lux_last_scan_tp_.time_since_epoch().count() == 0 ||
+         (now - lux_last_scan_tp_) >= std::chrono::seconds(60))) {
+        lux_last_scan_tp_ = now;
+        const std::string base = "/sys/bus/iio/devices/iio:device";
+        auto try_open_lux = [&](const std::string& dir) -> bool {
+            int fd = open((dir + "/in_intensity_input").c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return false;
+            if (read_fd_trimmed(fd, raw) && parse_ambient_lux(raw, lux)) {
+                lux_fd_ = fd;
+                last_lux_.store(lux);
+                return true;
+            }
+            ::close(fd);
+            return false;
+        };
+        measured = try_open_lux(base + "0");
+        if (!measured) {
+            for (int i = 1; i < 8; ++i) {
+                const auto dir = base + std::to_string(i);
+                std::string name;
+                if (read_trimmed_file(dir + "/name", name) && name == "ltr308als01" && try_open_lux(dir)) {
+                    measured = true;
+                    break;
+                }
             }
         }
     }
     lux_valid_.store(measured);
+
+    if (temp_fd_ < 0) {
+        temp_fd_ = open("/sys/class/thermal/thermal_zone0/temp", O_RDONLY | O_CLOEXEC);
+    }
     std::string temp_s;
-    if (read_trimmed_file("/sys/class/thermal/thermal_zone0/temp", temp_s)) {
-        double mc = strtod(temp_s.c_str(), nullptr);
-        soc_temp_c_.store(mc / 1000.0);
+    if (temp_fd_ >= 0) {
+        if (read_fd_trimmed(temp_fd_, temp_s)) {
+            double mc = strtod(temp_s.c_str(), nullptr);
+            soc_temp_c_.store(mc / 1000.0);
+        } else {
+            ::close(temp_fd_);
+            temp_fd_ = -1;
+        }
     }
 }
 
@@ -3174,7 +3226,7 @@ void FramebufferHw::worker_loop() {
         auto now = clock::now();
         double t_sec = std::chrono::duration<double>(now - start_tp).count();
 
-        if (now - last_sensor_tp >= std::chrono::milliseconds(2000)) {
+        if (now - last_sensor_tp >= std::chrono::milliseconds(4000)) {
             poll_sensors();
             last_sensor_tp = now;
         }

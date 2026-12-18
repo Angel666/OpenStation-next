@@ -99,9 +99,17 @@ class StationAudioService : Service() {
         var isLauncherForeground: Boolean = false
             private set
 
+        @Volatile
+        var isRadioForeground: Boolean = false
+            private set
+
         fun setLauncherForegroundState(fg: Boolean) {
             isLauncherForeground = fg
             instance?.overlayManager?.setLauncherForeground(fg)
+        }
+
+        fun setRadioForegroundState(fg: Boolean) {
+            isRadioForeground = fg
         }
 
         fun ensureStarted(context: Context) {
@@ -135,6 +143,10 @@ class StationAudioService : Service() {
     private var legacyBass: BassBoost? = null
     private var visualizer: Visualizer? = null
     private val visualizerLock = Any()
+    @Volatile
+    private var ledRingMode: String = "off"
+    @Volatile
+    private var ledScreenMode: String = "clock"
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var overlayManager: AliceOverlayManager? = null
@@ -688,12 +700,31 @@ class StationAudioService : Service() {
         } }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && dynProc != null) {
-            try {
-                val effectiveBands = DspEffectMapper.resolvePreEqWithBassBoost(gainsDb, bassBoostPct)
-                if (applyPreEqToDynamicsProcessing(effectiveBands)) return
-            } catch (t: Throwable) {
-                Log.w(TAG, "DynamicsProcessing apply error: ${t.message}")
+            val effectiveBands = DspEffectMapper.resolvePreEqWithBassBoost(gainsDb, bassBoostPct)
+            dspHandler.post {
+                currentPreEqBands = effectiveBands.copyOf()
+                synchronized(dspGuard) {
+                    try {
+                        applyPreEqToDynamicsProcessing(effectiveBands)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "DynamicsProcessing apply error: ${t.message}")
+                    }
+                }
+                if (dspBase == null) {
+                    dspBase = DspEffectMapper.resolveDspCommand(
+                        enabled = false,
+                        preset = "studio",
+                        preGainDb = 0.0,
+                        postEqInputs = emptyList(),
+                        mbcEnabledFlag = false,
+                        mbcInputs = emptyList(),
+                        limiterInput = null
+                    )
+                }
+                dspHandler.removeCallbacks(refreshDsp)
+                refreshDsp.run()
             }
+            return
         }
 
         try {
@@ -778,11 +809,15 @@ class StationAudioService : Service() {
                     val clk = obj.optString("clockStyle", "")
                     val vis = obj.optString("visualizerStyle", "")
                     val autoVis = if (obj.has("autoMusicVisualizer")) obj.optBoolean("autoMusicVisualizer") else null
+                    val ringMode = obj.optString("ledRingMode", "")
+                    if (ringMode.isNotBlank()) ledRingMode = ringMode
+                    val scrMode = obj.optString("ledScreenMode", "")
+                    if (scrMode.isNotBlank()) ledScreenMode = scrMode
                     LiveOrbState.updateStyles(clk, vis, autoVis)
                     val aName = obj.optString("assistantName", "")
                     val aVoice = obj.optString("voiceName", "")
                     LiveOrbState.updateAssistantPersona(aName, aVoice)
-                    Log.i(TAG, "Synced styles: clock=$clk, vis=$vis, autoVis=$autoVis, name=$aName")
+                    Log.i(TAG, "Synced styles: clock=$clk, vis=$vis, autoVis=$autoVis, ring=$ringMode, scr=$scrMode, name=$aName")
                 }
                 "weather_event" -> {
                     val valid = obj.optBoolean("valid", false)
@@ -1465,7 +1500,8 @@ class StationAudioService : Service() {
             }
             if (conn.responseCode == 200) {
                 val txt = conn.inputStream.bufferedReader().use { it.readText() }
-                val ast = JSONObject(txt).optJSONObject("assistant")
+                val rootObj = JSONObject(txt)
+                val ast = rootObj.optJSONObject("assistant")
                 if (ast != null) {
                     LiveOrbState.updateAssistantEvent(
                         state = ast.optString("state", "idle"),
@@ -1474,6 +1510,23 @@ class StationAudioService : Service() {
                         lastModel = ast.optString("lastModelText", ""),
                         error = ast.optString("lastError", "")
                     )
+                }
+                val cfgObj = rootObj.optJSONObject("config")
+                if (cfgObj != null) {
+                    val lr = cfgObj.optJSONObject("ledRing")
+                    val ls = cfgObj.optJSONObject("ledScreen")
+                    val ringM = lr?.optString("mode", "").orEmpty()
+                    if (ringM.isNotBlank()) ledRingMode = ringM
+                    val scrM = ls?.optString("mode", "").orEmpty()
+                    if (scrM.isNotBlank()) ledScreenMode = scrM
+                    if (ls != null) {
+                        val autoV = if (ls.has("autoMusicVisualizer")) ls.optBoolean("autoMusicVisualizer") else null
+                        LiveOrbState.updateStyles(
+                            ls.optString("clockStyle", ""),
+                            ls.optString("visualizerStyle", ""),
+                            autoV
+                        )
+                    }
                 }
             }
             conn.disconnect()
@@ -1508,6 +1561,7 @@ class StationAudioService : Service() {
     private val adaptive = AdaptiveDsp()
     private var dspBase: DspCommand? = null
     private var dspSent: DspCommand? = null
+    private var currentPreEqBands: FloatArray? = null
     @Volatile private var meterReductionQuarterDb = -1
     private var autoBass = false
     private var normalizeMix = false
@@ -1561,12 +1615,14 @@ class StationAudioService : Service() {
                 100 * audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) /
                     max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
             } catch (_: Throwable) { 100 }
-            val target = adaptive.target(base, volume, autoBass && dynHasFullDsp, level)
+            val rawTarget = adaptive.target(base, volume, autoBass && dynHasFullDsp, level)
+            val target = DspEffectMapper.compensateHeadroom(rawTarget, currentPreEqBands, bandFreqs)
             if (target != rampTarget) {
                 dspHandler.removeCallbacks(rampFrame)
                 rampStart = dspSent ?: target
                 rampTarget = target
-                rampStep = if (rampStart == target) 9 else 0
+                val sharpCut = target.preGainDb < (dspSent?.preGainDb ?: 0f) - 1.5f
+                rampStep = if (rampStart == target || sharpCut) 9 else 0
                 dspHandler.post(rampFrame)
             }
             if (base.enabled && (autoBass || normalizeMix)) dspHandler.postDelayed(this, 350)
@@ -1675,6 +1731,18 @@ class StationAudioService : Service() {
         }
     }
 
+    private fun shouldCaptureVisualizer(): Boolean {
+        if (!running) return false
+        if (normalizeMix) return true
+        if (isLauncherForeground || isRadioForeground) return true
+        if (ledRingMode == "music") return true
+        if (ledScreenMode == "spectrum") return true
+        if (ledScreenMode != "off" && LiveOrbState.autoMusicVisualizer && LiveOrbState.visualizerStyle != "track_title") {
+            return true
+        }
+        return false
+    }
+
     private fun startVisualizerLoop() {
         thread(name = "VisualizerSpectrum", isDaemon = true) {
             val smooth = FloatArray(24)
@@ -1690,6 +1758,7 @@ class StationAudioService : Service() {
             var silentTicks = 100
             var visEnabled = false
             var fftBuf: ByteArray? = null
+            var cachedMusicActive = false
 
             var lastMixReport = -1000L
             var lastReportedPlaying: Boolean? = null
@@ -1718,20 +1787,48 @@ class StationAudioService : Service() {
 
             try {
                 while (running) {
+                    val ourPlaying = musicPlayer.isPlayingNow() || radioPlayer.isPlayingNow()
+                    sendUdpMusicState(ourPlaying)
+
                     // Report every app, including HDMI players and radio, even if FFT capture fails.
                     val nowMs = SystemClock.elapsedRealtime()
                     if (nowMs - lastMixReport >= 500) {
                         lastMixReport = nowMs
+                        cachedMusicActive = try { audioManager.isMusicActive } catch (_: Throwable) { false }
                         try {
                             val msg = JSONObject().put("cmd", "mix_active").put("say", true)
-                                .put("playing", audioManager.isMusicActive)
+                                .put("playing", cachedMusicActive)
                                 .put("dp", if (dynProc == null) 0 else if (dynHasFullDsp) 2 else 1)
                                 .put("cut", meterReductionQuarterDb).toString().toByteArray(Charsets.UTF_8)
                             val sock = specUdpSocket?.takeUnless { it.isClosed } ?: DatagramSocket().also { specUdpSocket = it }
                             sock.send(DatagramPacket(msg, msg.size, specAddr, 8087))
                         } catch (_: Throwable) {}
                     }
+
+                    val audioLikelyActive = ourPlaying || cachedMusicActive || LiveOrbState.assistantState != "idle"
+                    val wantVisActive = shouldCaptureVisualizer() && audioLikelyActive
+
                     var curVis: Visualizer? = synchronized(visualizerLock) { visualizer }
+                    if (!wantVisActive) {
+                        if (visEnabled && curVis != null) {
+                            try {
+                                curVis.enabled = false
+                            } catch (_: Throwable) {}
+                            visEnabled = false
+                            visualizerActive = false
+                        }
+                        if (!zeroSpectrumSent) {
+                            zeroSpectrumSent = true
+                            smooth.fill(0f)
+                            LiveOrbState.updateMusicSpectrum(zeroBands, ourPlaying)
+                            sendUdpBands(zeroBands)
+                        } else if (ourPlaying != LiveOrbState.musicPlaying) {
+                            LiveOrbState.musicPlaying = ourPlaying
+                        }
+                        try { Thread.sleep(250) } catch (_: InterruptedException) {}
+                        continue
+                    }
+
                     if (curVis == null && running) {
                         var createdVis: Visualizer? = null
                         try {
@@ -1742,11 +1839,9 @@ class StationAudioService : Service() {
                             v.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
                             // Optional on vendor ROMs. A missing meter must not disable the LED spectrum.
                             try { v.measurementMode = Visualizer.MEASUREMENT_MODE_PEAK_RMS } catch (_: Throwable) {}
-                            val startActive = musicPlayer.getSnapshot().playing ||
-                                audioManager.isMusicActive ||
-                                LiveOrbState.assistantState != "idle"
-                            v.enabled = startActive
-                            visEnabled = startActive
+                            v.enabled = true
+                            visEnabled = true
+                            silentTicks = 0
 
                             val halfBins = cap / 2
                             for (b in 0 until 24) {
@@ -1772,7 +1867,7 @@ class StationAudioService : Service() {
                                 }
                             }
                             if (!attached) break
-                            Log.i(TAG, "Audio Visualizer attached to session 0 (cap=$cap, enabled=$startActive)")
+                            Log.i(TAG, "Audio Visualizer attached to session 0 (cap=$cap, enabled=true)")
                         } catch (t: Throwable) {
                             try { createdVis?.release() } catch (_: Throwable) {}
                             visualizerActive = false
@@ -1784,30 +1879,22 @@ class StationAudioService : Service() {
                     val v = curVis
                     val fft = fftBuf
                     if (v != null && fft != null && running) {
-                        val audioLikelyActive = musicPlayer.getSnapshot().playing ||
-                            audioManager.isMusicActive ||
-                            LiveOrbState.assistantState != "idle"
-
                         if (!visEnabled) {
-                            if (audioLikelyActive) {
-                                try {
-                                    v.enabled = true
-                                    visEnabled = true
-                                    silentTicks = 0
-                                } catch (t: Throwable) {
-                                    Log.w(TAG, "Visualizer resume error: ${t.message}")
-                                    synchronized(visualizerLock) {
-                                        if (visualizer === v) {
-                                            try { v.release() } catch (_: Throwable) {}
-                                            visualizer = null
-                                        }
-                                        visualizerActive = false
+                            try {
+                                v.enabled = true
+                                visEnabled = true
+                                visualizerActive = true
+                                silentTicks = 0
+                            } catch (t: Throwable) {
+                                Log.w(TAG, "Visualizer resume error: ${t.message}")
+                                synchronized(visualizerLock) {
+                                    if (visualizer === v) {
+                                        try { v.release() } catch (_: Throwable) {}
+                                        visualizer = null
                                     }
-                                    visEnabled = false
+                                    visualizerActive = false
                                 }
-                            } else {
-                                try { Thread.sleep(250) } catch (_: InterruptedException) {}
-                                continue
+                                visEnabled = false
                             }
                         }
 
@@ -1837,31 +1924,30 @@ class StationAudioService : Service() {
                                     if (sm > peak) peak = sm
                                 }
 
-                                val isPlaying = musicPlayer.getSnapshot().playing
-                                sendUdpMusicState(isPlaying)
                                 if (peak > 0.025f) {
                                     silentTicks = 0
                                     zeroSpectrumSent = false
-                                    LiveOrbState.updateMusicSpectrum(bands, isPlaying)
+                                    LiveOrbState.updateMusicSpectrum(bands, ourPlaying)
                                     sendUdpBands(bands)
                                 } else if (silentTicks < 6) {
                                     silentTicks++
-                                    LiveOrbState.updateMusicSpectrum(bands, isPlaying)
+                                    LiveOrbState.updateMusicSpectrum(bands, ourPlaying)
                                     sendUdpBands(bands)
                                 } else {
                                     silentTicks++
                                     if (!zeroSpectrumSent) {
                                         zeroSpectrumSent = true
                                         smooth.fill(0f)
-                                        LiveOrbState.updateMusicSpectrum(zeroBands, isPlaying)
+                                        LiveOrbState.updateMusicSpectrum(zeroBands, ourPlaying)
                                         sendUdpBands(zeroBands)
-                                    } else if (isPlaying != LiveOrbState.musicPlaying) {
-                                        LiveOrbState.musicPlaying = isPlaying
+                                    } else if (ourPlaying != LiveOrbState.musicPlaying) {
+                                        LiveOrbState.musicPlaying = ourPlaying
                                     }
                                     if (silentTicks >= 45 && !audioLikelyActive && visEnabled) {
                                         try {
                                             v.enabled = false
                                             visEnabled = false
+                                            visualizerActive = false
                                         } catch (_: Throwable) {}
                                         try { Thread.sleep(250) } catch (_: InterruptedException) {}
                                         continue
@@ -1880,7 +1966,7 @@ class StationAudioService : Service() {
                             visEnabled = false
                         }
                     }
-                    try { Thread.sleep(45) } catch (_: InterruptedException) {}
+                    try { Thread.sleep(50) } catch (_: InterruptedException) {}
                 }
             } finally {
                 try { specUdpSocket?.close() } catch (_: Throwable) {}

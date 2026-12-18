@@ -77,7 +77,11 @@ class RadioPlayer(
     @Volatile
     private var yieldedToExternal = true
     @Volatile
+    private var fastPlaying = false
+    @Volatile
     var onActivationRequested: (() -> Unit)? = null
+
+    fun isPlayingNow(): Boolean = fastPlaying && !released && !yieldedToExternal
 
     private fun updateLiveMetadata(token: String, artist: String, title: String) {
         var changed = false
@@ -261,6 +265,7 @@ class RadioPlayer(
                 isBuffering = true
                 isPlaying = false
                 isPaused = false
+                fastPlaying = false
                 pausedByTransientFocus = false
                 userStoppedOrPaused = false
                 lastError = ""
@@ -364,6 +369,7 @@ class RadioPlayer(
         isBuffering = false
         isPlaying = true
         isPaused = false
+        fastPlaying = true
         lastError = ""
         streamStartedElapsed = SystemClock.elapsedRealtime()
         if (liveTitle == "Подключение к эфиру...") {
@@ -384,6 +390,7 @@ class RadioPlayer(
             synchronized(lock) {
                 releaseMediaPlayerLocked()
                 isPlaying = false
+                fastPlaying = false
                 isBuffering = true
                 liveTitle = "Переподключение..."
                 updateMediaSessionLocked()
@@ -403,6 +410,7 @@ class RadioPlayer(
             isBuffering = false
             isPlaying = false
             isPaused = false
+            fastPlaying = false
             lastError = fallbackError
             liveTitle = station.name
             updateMediaSessionLocked()
@@ -425,6 +433,7 @@ class RadioPlayer(
                 isPlaying = false
                 isBuffering = false
                 isPaused = currentStation != null
+                fastPlaying = false
                 pausedByTransientFocus = false
                 if (liveTitle == "Подключение к эфиру..." || liveTitle == "Переподключение...") {
                     liveTitle = "На паузе"
@@ -457,6 +466,7 @@ class RadioPlayer(
                 isPlaying = false
                 isPaused = false
                 isBuffering = false
+                fastPlaying = false
                 pausedByTransientFocus = false
                 activeProxyToken = ""
                 liveTitle = ""
@@ -480,6 +490,7 @@ class RadioPlayer(
             isPlaying = false
             isPaused = false
             isBuffering = false
+            fastPlaying = false
             pausedByTransientFocus = false
             activeProxyToken = ""
             mediaSession?.isActive = false
@@ -642,6 +653,7 @@ class RadioPlayer(
 
     fun release() {
         released = true
+        fastPlaying = false
         playGen.incrementAndGet()
         stopTicker()
         synchronized(lock) {

@@ -416,8 +416,41 @@ int main(int argc, char** argv) {
             }
         }
     };
+    auto kill_orphaned_focus_helpers = [&]() {
+        DIR* dir = opendir("/proc");
+        if (!dir) return;
+        const pid_t self_pid = getpid();
+        bool killed_any = false;
+        struct dirent* ent = nullptr;
+        while ((ent = readdir(dir)) != nullptr) {
+            if (!std::isdigit(static_cast<unsigned char>(ent->d_name[0]))) continue;
+            long pid_l = std::strtol(ent->d_name, nullptr, 10);
+            if (pid_l <= 1 || static_cast<pid_t>(pid_l) == self_pid) continue;
+            char path[96];
+            snprintf(path, sizeof(path), "/proc/%ld/cmdline", pid_l);
+            int fd = open(path, O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            char cmdbuf[256] = {0};
+            ssize_t n = read(fd, cmdbuf, sizeof(cmdbuf) - 1);
+            ::close(fd);
+            if (n <= 0) continue;
+            for (ssize_t i = 0; i < n; ++i) {
+                if (cmdbuf[i] == '\0') cmdbuf[i] = ' ';
+            }
+            if (std::strstr(cmdbuf, "FocusHelper") != nullptr) {
+                if (::kill(static_cast<pid_t>(pid_l), SIGTERM) == 0) {
+                    killed_any = true;
+                }
+            }
+        }
+        closedir(dir);
+        if (killed_any) {
+            usleep(50000);
+        }
+    };
     auto ensure_focus_helper = [&]() {
         if (focus_helper_alive()) return;
+        kill_orphaned_focus_helpers();
         install_focus_dex();
         if (access(kFocusDex, R_OK) != 0) return;
         char cmd[512];
@@ -1141,6 +1174,8 @@ int main(int argc, char** argv) {
         scmd["clockStyle"] = json::Value::make_str(c.led_screen.clock_style);
         scmd["visualizerStyle"] = json::Value::make_str(c.led_screen.visualizer_style);
         scmd["autoMusicVisualizer"] = json::Value::make_bool(c.led_screen.auto_music_visualizer);
+        scmd["ledRingMode"] = json::Value::make_str(c.led_ring.mode);
+        scmd["ledScreenMode"] = json::Value::make_str(c.led_screen.mode);
         scmd["eqPreset"] = json::Value::make_str(eq.eq_preset);
         scmd["bassBoost"] = json::Value::make_int(eq.bass_boost);
         json::Value bands = json::Value::make_arr();
@@ -1604,6 +1639,7 @@ int main(int argc, char** argv) {
             leds.update_config(next_c.led_ring, next_c.led_screen);
             leds.trigger_flash(124, 58, 237, 250);
             save_cfg(next_c);
+            push_style_sync_to_launcher(next_c);
         } else if (act == "bt_toggle") {
             toggle_bluetooth_mode();
         } else if (act == "launcher") {
@@ -3653,6 +3689,7 @@ int main(int argc, char** argv) {
             }
             leds.update_config(c.led_ring, c.led_screen);
             save_cfg(c);
+            push_style_sync_to_launcher(c);
             res["ok"] = Value::make_bool(true);
             res["mode"] = Value::make_str(c.led_ring.mode);
             res["color"] = Value::make_str(c.led_ring.color);
@@ -3691,6 +3728,7 @@ int main(int argc, char** argv) {
             }
             leds.update_config(c.led_ring, c.led_screen);
             save_cfg(c);
+            push_style_sync_to_launcher(c);
             res["ok"] = Value::make_bool(true);
             res["screenConnected"] = Value::make_bool(leds.screen_present());
             res["mode"] = Value::make_str(c.led_screen.mode);

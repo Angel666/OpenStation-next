@@ -46,4 +46,12 @@ class YandexMusicAudioQualityTest {
         assertTrue(codecs.contains("aac"))
         assertFalse(codecs.any { it.contains("flac", ignoreCase = true) })
     }
+
+    @Test fun mapsNormalQualityToNqForFileInfoApi() {
+        assertEquals("nq", YandexMusicApi.fileInfoQuality("normal"))
+        assertEquals("nq", YandexMusicApi.fileInfoQuality(null))
+        assertEquals("nq", YandexMusicApi.fileInfoQuality(""))
+        assertEquals("lq", YandexMusicApi.fileInfoQuality("lq"))
+        assertEquals("lossless", YandexMusicApi.fileInfoQuality("lossless"))
+    }
 }

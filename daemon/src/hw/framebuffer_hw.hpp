@@ -241,6 +241,9 @@ private:
     int fb5_max_bl_ = 255;
     int last_fb4_bl_ = -1;
     int last_fb5_bl_ = -1;
+    int lux_fd_ = -1;
+    int temp_fd_ = -1;
+    std::chrono::steady_clock::time_point lux_last_scan_tp_{};
 
     std::atomic<bool> lux_valid_{false};
     std::atomic<double> last_lux_{10.0};

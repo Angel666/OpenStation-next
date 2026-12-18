@@ -58,4 +58,39 @@ class DspEffectMapperTest {
         assertEquals(1f, cmd.mbcBands[1].ratio, 0.001f)
         assertEquals(0f, cmd.mbcBands[1].thresholdDb, 0.001f)
     }
+
+    @Test fun compensatesHeadroomWhenPreEqAndPostEqStackPositiveBoosts() {
+        val preEq = DspEffectMapper.resolvePreEqWithBassBoost(
+            floatArrayOf(5.5f, 4.5f, 2f, 0f, -1f, 1f, 2.5f, 4f, 5f, 4.5f),
+            70
+        )
+        val cmd = DspEffectMapper.resolveDspCommand(
+            enabled = true,
+            preset = "studio",
+            preGainDb = 0.0,
+            postEqInputs = listOf(
+                PostEqInputSpec(40.0, 2.06),
+                PostEqInputSpec(110.0, 2.82),
+                PostEqInputSpec(320.0, 0.0),
+                PostEqInputSpec(1800.0, 0.0),
+                PostEqInputSpec(6500.0, 0.4),
+                PostEqInputSpec(13500.0, 1.23)
+            ),
+            mbcEnabledFlag = true,
+            mbcInputs = listOf(
+                MbcInputSpec(true, 240.0, 5.0, 110.0, 2.5, -18.0, 6.0, 0.0, 0.35),
+                MbcInputSpec(true, 3200.0, 5.0, 110.0, 2.0, -18.0, 6.0, 0.0, 0.30),
+                MbcInputSpec(true, 22000.0, 5.0, 110.0, 2.0, -18.0, 6.0, 0.0, 0.20)
+            ),
+            limiterInput = LimiterInputSpec(true, 1.5, 80.0, 10.0, -0.5, 0.0)
+        )
+        val comp = DspEffectMapper.compensateHeadroom(cmd, preEq)
+        assertTrue("Expected negative headroom preGainDb, got ${comp.preGainDb}", comp.preGainDb <= -10.5f)
+        assertTrue(comp.limiter.attackMs <= 0.5f)
+
+        val flatPreEq = FloatArray(10) { 0f }
+        val flatCmd = DspEffectMapper.resolveDspCommand(false, "flat", 0.0, emptyList(), false, emptyList(), null)
+        val flatComp = DspEffectMapper.compensateHeadroom(flatCmd, flatPreEq)
+        assertEquals(0f, flatComp.preGainDb, 0.001f)
+    }
 }

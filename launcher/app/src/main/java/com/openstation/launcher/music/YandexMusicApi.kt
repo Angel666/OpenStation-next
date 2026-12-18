@@ -55,6 +55,12 @@ class YandexMusicApi(private val context: Context) {
 
         internal fun normalizeAudioQuality(@Suppress("UNUSED_PARAMETER") raw: String?): String = QUALITY_NORMAL
 
+        internal fun fileInfoQuality(quality: String?): String = when (quality?.trim()?.lowercase(Locale.US)) {
+            "lossless" -> "lossless"
+            "lq" -> "lq"
+            else -> "nq"
+        }
+
         internal fun codecsForAudioQuality(@Suppress("UNUSED_PARAMETER") quality: String? = null): List<String> = STANDARD_CODECS
 
         internal inline fun migrateQualityPreference(stored: String?, writeNormal: (String) -> Unit): String {
@@ -985,24 +991,38 @@ class YandexMusicApi(private val context: Context) {
         return r.code in 200..299
     }
 
-    fun resolveStream(trackId: String, @Suppress("UNUSED_PARAMETER") forceNormalQuality: Boolean = false): YmStreamInfo {
+    fun resolveStream(trackId: String, forceNormalQuality: Boolean = false): YmStreamInfo {
         val qualityParam = getPreferredQuality()
+        val apiQuality = fileInfoQuality(qualityParam)
         val codecs = codecsForAudioQuality(qualityParam)
 
-        // 1) Try get-file-info RAW first (direct HTTPS stream, lowest overhead)
-        if (hasToken()) {
-            tryFetchFileInfo(trackId, qualityParam, codecs, "raw", maxAttempts = 2)?.let { return it }
-            // 2) Fallback to get-file-info ENCRAW with Standard MP3/AAC codecs (AES-128-CTR decrypted via loopback proxy)
-            tryFetchFileInfo(
-                trackId,
-                qualityParam,
-                codecs,
-                "encraw",
-                maxAttempts = 5
-            )?.let { return it }
+        if (forceNormalQuality && hasToken()) {
+            tryFetchFileInfo(trackId, apiQuality, codecs, "encraw", maxAttempts = 4)?.let { return it }
+            tryFetchFileInfo(trackId, apiQuality, codecs, "raw", maxAttempts = 2)?.let { return it }
+            return resolveClassicDownloadInfo(trackId)
         }
 
-        // 3) Fallback: classic /tracks/{id}/download-info
+        // 1) Classic download-info resolves in one API call to direct MP3 320 without HTTP 400 fallback
+        var classicFallback: YmStreamInfo? = null
+        var classicError: Throwable? = null
+        if (hasToken()) {
+            try {
+                val classic = resolveClassicDownloadInfo(trackId)
+                if (!classic.isPreview) return classic
+                classicFallback = classic
+            } catch (ae: AuthException) {
+                throw ae
+            } catch (t: Throwable) {
+                classicError = t
+            }
+            // 2) Fallback to get-file-info (API expects "nq", not "normal")
+            tryFetchFileInfo(trackId, apiQuality, codecs, "raw", maxAttempts = 2)?.let { return it }
+            tryFetchFileInfo(trackId, apiQuality, codecs, "encraw", maxAttempts = 4)?.let { return it }
+            if (classicFallback != null) return classicFallback
+            if (classicError != null) throw classicError
+        }
+
+        // 3) Unauthenticated / final fallback
         return resolveClassicDownloadInfo(trackId)
     }
 

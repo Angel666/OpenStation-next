@@ -189,12 +189,18 @@ class RadioActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        StationAudioService.setRadioForegroundState(true)
         val svc = StationAudioService.instance
         if (svc != null && svc.radioPlayer.isActiveOwner()) {
             val snap = svc.radioPlayer.getSnapshot()
             if (snap.sourceType == "radio") lastSnapshot = snap
         }
         loadRadioState()
+    }
+
+    override fun onPause() {
+        StationAudioService.setRadioForegroundState(false)
+        super.onPause()
     }
 
     override fun onDestroy() {

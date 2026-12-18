@@ -374,7 +374,7 @@ bool AdbManager::pause_guard_active() const {
     return true;
 }
 
-void AdbManager::poll_kernel_and_props(AdbLiveStatus& st, int listen_port) const {
+void AdbManager::poll_kernel_and_props(AdbLiveStatus& st, int listen_port, bool check_gadget) const {
     st.port = listen_port;
     st.listening_v6 = is_tcp_port_listening_proc("/proc/net/tcp6", listen_port);
     st.listening_v4 = is_tcp_port_listening_proc("/proc/net/tcp", listen_port);
@@ -382,12 +382,16 @@ void AdbManager::poll_kernel_and_props(AdbLiveStatus& st, int listen_port) const
 
     st.adbd_running = (get_sys_prop("init.svc.adbd") == "running");
     st.service_port = get_sys_prop("service.adb.tcp.port");
-    st.persist_port = get_sys_prop("persist.adb.tcp.port");
+    if (!persist_port_denied_) {
+        st.persist_port = get_sys_prop("persist.adb.tcp.port");
+    }
     st.persist_usb_config = get_sys_prop("persist.sys.usb.config");
     st.sys_usb_config = get_sys_prop("sys.usb.config");
     st.sys_usb_state = get_sys_prop("sys.usb.state");
     st.boot_completed = (get_sys_prop("sys.boot_completed") == "1");
-    st.usb_gadget_ok = check_usb_gadget_ok();
+    if (check_gadget) {
+        st.usb_gadget_ok = check_usb_gadget_ok();
+    }
 }
 
 void AdbManager::check_and_fix_wifi_power_save(AdbLiveStatus& st, bool apply_fix) {
@@ -425,7 +429,13 @@ void AdbManager::check_and_fix_wifi_power_save(AdbLiveStatus& st, bool apply_fix
 
 void AdbManager::apply_enable_props_if_needed(const AdbLiveStatus& st, int target_port) const {
     std::string pstr = std::to_string(target_port);
-    if (st.persist_port != pstr) set_sys_prop("persist.adb.tcp.port", pstr.c_str());
+    if (!persist_port_denied_ && st.persist_port != pstr) {
+        if (!set_sys_prop("persist.adb.tcp.port", pstr.c_str()) ||
+            get_sys_prop("persist.adb.tcp.port") != pstr) {
+            persist_port_denied_ = true;
+            LOGI("WiFiADB", "persist.adb.tcp.port rejected by init/SELinux; relying on service.adb.tcp.port");
+        }
+    }
     if (st.service_port != pstr) set_sys_prop("service.adb.tcp.port", pstr.c_str());
     if (st.persist_usb_config != "adb") set_sys_prop("persist.sys.usb.config", "adb");
 }
@@ -436,7 +446,12 @@ void AdbManager::ensure_android_settings(AdbLiveStatus& st, bool wifi_adb_enable
     // Ensure persist props are already set before Android's UsbDeviceManager potentially observes adb_enabled=1
     if (wifi_adb_enabled) {
         std::string pstr = std::to_string(st.port);
-        set_sys_prop("persist.adb.tcp.port", pstr.c_str());
+        if (!persist_port_denied_ && st.persist_port != pstr) {
+            if (!set_sys_prop("persist.adb.tcp.port", pstr.c_str()) ||
+                get_sys_prop("persist.adb.tcp.port") != pstr) {
+                persist_port_denied_ = true;
+            }
+        }
         set_sys_prop("service.adb.tcp.port", pstr.c_str());
         set_sys_prop("persist.sys.usb.config", "adb");
     }
@@ -771,13 +786,19 @@ void AdbManager::worker_loop() {
             prev_st = st_;
         }
 
+        auto now = std::chrono::steady_clock::now();
+        const bool fast_healthy = prev_st.listening && prev_st.adbd_running && prev_st.usb_gadget_ok;
+        const bool check_gadget = !fast_healthy ||
+                                  (now - last_gadget_check_tp_) >= std::chrono::seconds(30);
+        if (check_gadget) {
+            last_gadget_check_tp_ = now;
+        }
+
         AdbLiveStatus cur = prev_st;
         cur.enabled = c.wifi_adb_enabled;
         cur.port = c.wifi_adb_port;
         cur.wifi_power_save_off = c.wifi_power_save_off;
-        poll_kernel_and_props(cur, c.wifi_adb_port);
-
-        auto now = std::chrono::steady_clock::now();
+        poll_kernel_and_props(cur, c.wifi_adb_port, check_gadget);
 
         // Throttled Wi-Fi 802.11 power save check (every 30s, fast native iw binary)
         if ((now - last_pwrsave_check_tp_) >= std::chrono::seconds(30)) {

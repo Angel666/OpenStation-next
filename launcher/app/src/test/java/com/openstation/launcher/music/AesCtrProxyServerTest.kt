@@ -79,4 +79,57 @@ class AesCtrProxyServerTest {
             proxy.stop()
         }
     }
+
+    @Test fun recoversFromMidstreamDropUsingRangeRetry() {
+        val cipher = Cipher.getInstance("AES/CTR/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(ByteArray(16)))
+        val encrypted = cipher.doFinal(plain)
+        val upstream = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(isDaemon = true) {
+            // Connection 1: sends Content-Length=4096, drops after 1500 bytes (unaligned!)
+            upstream.accept().use { s1 ->
+                val r1 = s1.getInputStream().bufferedReader(Charsets.US_ASCII)
+                while (true) {
+                    val line = r1.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val o1 = s1.getOutputStream()
+                o1.write("HTTP/1.1 200 OK\r\nContent-Length: ${encrypted.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                o1.write(encrypted, 0, 1500)
+                o1.flush()
+            }
+            // Connection 2: proxy reconnects with aligned Range header
+            upstream.accept().use { s2 ->
+                val r2 = s2.getInputStream().bufferedReader(Charsets.US_ASCII)
+                var range: String? = null
+                while (true) {
+                    val line = r2.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Range:", ignoreCase = true)) range = line.substringAfter(':').trim()
+                }
+                val bits = range!!.removePrefix("bytes=").split("-")
+                val start = bits[0].toInt()
+                val end = bits.getOrNull(1)?.toIntOrNull()?.coerceAtMost(encrypted.lastIndex) ?: encrypted.lastIndex
+                val bytes = encrypted.copyOfRange(start, end + 1)
+                val o2 = s2.getOutputStream()
+                o2.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${encrypted.size}\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                o2.write(bytes)
+                o2.flush()
+            }
+        }
+        val proxy = AesCtrProxyServer()
+        try {
+            val hex = key.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            val target = proxy.registerStream("http://127.0.0.1:${upstream.localPort}/audio", hex, "mp3")
+            val client = URL(target).openConnection() as HttpURLConnection
+            client.readTimeout = 5000
+            assertEquals(200, client.responseCode)
+            assertArrayEquals(plain, client.inputStream.use { it.readBytes() })
+            client.disconnect()
+        } finally {
+            proxy.stop()
+            upstream.close()
+            serverThread.join(5000)
+        }
+    }
 }

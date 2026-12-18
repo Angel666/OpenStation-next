@@ -10,6 +10,7 @@ import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -76,6 +77,13 @@ class YandexMusicPlayer(private val context: Context) {
     val api = YandexMusicApi(context)
     private val proxyServer = AesCtrProxyServer()
     private val audioManager = context.getSystemService(AudioManager::class.java)
+    private val wifiLock: WifiManager.WifiLock? = try {
+        val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+        @Suppress("DEPRECATION")
+        wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "OpenStation:YandexMusic")?.apply {
+            setReferenceCounted(false)
+        }
+    } catch (_: Throwable) { null }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val netPool = Executors.newCachedThreadPool()
@@ -126,9 +134,25 @@ class YandexMusicPlayer(private val context: Context) {
     @Volatile
     private var yieldedToExternal = false
     @Volatile
+    private var fastPlaying = false
+    @Volatile
     var onActivationRequested: (() -> Unit)? = null
     @Volatile
     var onFeedbackToast: ((title: String, subtitle: String, accentHex: String) -> Unit)? = null
+
+    fun isPlayingNow(): Boolean = fastPlaying && !released && !yieldedToExternal
+
+    private fun acquireWifiLock() {
+        try {
+            wifiLock?.let { if (!it.isHeld) it.acquire() }
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Throwable) {}
+    }
 
     private fun notifyFeedback(title: String, subtitle: String, accentHex: String = "#38BDF8") {
         val cb = onFeedbackToast
@@ -166,8 +190,10 @@ class YandexMusicPlayer(private val context: Context) {
                     }
                     savedPausedPosMs = curPos
                     savedPausedTrackId = currentTrack?.id ?: ""
+                    fastPlaying = false
                     releaseMediaPlayerLocked()
                     abandonFocusLocked()
+                    releaseWifiLock()
                     updateMediaSessionLocked()
                     true
                 } else {
@@ -225,6 +251,7 @@ class YandexMusicPlayer(private val context: Context) {
 
     fun release() {
         released = true
+        fastPlaying = false
         playTokenGen.incrementAndGet()
         mainHandler.removeCallbacks(progressTicker)
         mainHandler.removeCallbacks(pauseReleaseRunnable)
@@ -233,6 +260,7 @@ class YandexMusicPlayer(private val context: Context) {
             savedPausedTrackId = ""
             releaseMediaPlayerLocked()
             abandonFocusLocked()
+            releaseWifiLock()
         }
         try {
             mediaSession?.isActive = false
@@ -718,6 +746,7 @@ class YandexMusicPlayer(private val context: Context) {
 
     fun yieldToOtherPlayer() {
         yieldedToExternal = true
+        fastPlaying = false
         cancelPauseRelease()
         playTokenGen.incrementAndGet()
         stopProgressTicker()
@@ -725,9 +754,11 @@ class YandexMusicPlayer(private val context: Context) {
             synchronized(lock) {
                 releaseMediaPlayerLocked()
                 abandonFocusLocked()
+                releaseWifiLock()
                 isPlaying = false
                 isPaused = false
                 isBuffering = false
+                fastPlaying = false
                 savedPausedPosMs = 0L
                 savedPausedTrackId = ""
                 mediaSession?.isActive = false
@@ -748,10 +779,12 @@ class YandexMusicPlayer(private val context: Context) {
                     0
                 } else if (mp != null && isPaused) {
                     requestFocusLocked()
+                    acquireWifiLock()
                     try {
                         mp.start()
                         isPlaying = true
                         isPaused = false
+                        fastPlaying = true
                         savedPausedPosMs = 0L
                         savedPausedTrackId = ""
                         applyPlayerVolumeLocked()
@@ -800,8 +833,10 @@ class YandexMusicPlayer(private val context: Context) {
                     playTokenGen.incrementAndGet()
                     releaseMediaPlayerLocked()
                     abandonFocusLocked()
+                    releaseWifiLock()
                     isBuffering = false
                     isPaused = true
+                    fastPlaying = false
                     updateMediaSessionLocked()
                     true
                 } else if (mp != null && isPlaying && !isPaused) {
@@ -817,6 +852,8 @@ class YandexMusicPlayer(private val context: Context) {
                     } catch (_: Throwable) {}
                     isPlaying = false
                     isPaused = true
+                    fastPlaying = false
+                    releaseWifiLock()
                     updateMediaSessionLocked()
                     true
                 } else {
@@ -852,9 +889,11 @@ class YandexMusicPlayer(private val context: Context) {
         synchronized(lock) {
             releaseMediaPlayerLocked()
             abandonFocusLocked()
+            releaseWifiLock()
             isPlaying = false
             isPaused = false
             isBuffering = false
+            fastPlaying = false
             savedPausedPosMs = 0L
             savedPausedTrackId = ""
             lastReportedDurMs = 0L
@@ -1182,6 +1221,7 @@ class YandexMusicPlayer(private val context: Context) {
             currentIndex = index
             currentTrack = track
             isPlaying = false
+            fastPlaying = false
             currentTrackStartElapsed = SystemClock.elapsedRealtime()
             lastReportedDurMs = track.durationMs
             savedPausedPosMs = resumeSeekMs
@@ -1210,16 +1250,17 @@ class YandexMusicPlayer(private val context: Context) {
                 val stream = if (track.localPath == null) api.resolveStream(track.id, forceNormalQuality = forceNormalQuality) else null
                 if (playTokenGen.get() != tok || released) return@submitNet
 
-                val playUrl = track.localPath ?: if (stream != null && stream.keyHex.length == 32) {
+                val playUrl = track.localPath ?: if (stream != null) {
                     proxyServer.registerStream(stream.url, stream.keyHex, stream.codec)
                 } else {
-                    stream?.url ?: return@submitNet
+                    return@submitNet
                 }
 
                 synchronized(lock) {
                     if (playTokenGen.get() != tok || released || yieldedToExternal) return@submitNet
                     currentCodecLabel = stream?.label ?: track.localPath.orEmpty().substringAfterLast('.').uppercase()
                     requestFocusLocked()
+                    if (track.localPath == null) acquireWifiLock() else releaseWifiLock()
 
                     val mp = MediaPlayer()
                     mediaPlayer = mp
@@ -1230,12 +1271,21 @@ class YandexMusicPlayer(private val context: Context) {
                             .build()
                     )
                     mp.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
+                    mp.setOnInfoListener { _, what, extra ->
+                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START ||
+                            what == MediaPlayer.MEDIA_INFO_BUFFERING_END
+                        ) {
+                            Log.i(TAG, "MediaPlayer info what=$what extra=$extra for ${track.id}")
+                        }
+                        false
+                    }
                     mp.setOnPreparedListener { readyMp ->
                         synchronized(lock) {
                             if (playTokenGen.get() != tok || released || yieldedToExternal || mediaPlayer !== readyMp) return@setOnPreparedListener
                             isBuffering = false
                             isPlaying = true
                             isPaused = false
+                            fastPlaying = true
                             currentTrackStartElapsed = SystemClock.elapsedRealtime()
                             val durMs = readyMp.duration.toLong().coerceAtLeast(track.durationMs)
                             lastReportedDurMs = durMs
@@ -1285,8 +1335,10 @@ class YandexMusicPlayer(private val context: Context) {
                                     isBuffering = false
                                     isPlaying = false
                                     isPaused = false
+                                    fastPlaying = false
                                     releaseMediaPlayerLocked()
                                     abandonFocusLocked()
+                                    releaseWifiLock()
                                     lastError = "Ошибка воспроизведения (${track.title})"
                                     updateMediaSessionLocked()
                                     ++consecutivePlaybackErrors < queue.size
@@ -1310,8 +1362,10 @@ class YandexMusicPlayer(private val context: Context) {
                     if (playTokenGen.get() != tok || released) return@submitNet
                     releaseMediaPlayerLocked()
                     abandonFocusLocked()
+                    releaseWifiLock()
                     isBuffering = false
                     isPlaying = false
+                    fastPlaying = false
                     lastError = t.message ?: "Ошибка загрузки трека"
                     updateMediaSessionLocked()
                 }
@@ -1327,6 +1381,7 @@ class YandexMusicPlayer(private val context: Context) {
             try { mp.setOnPreparedListener(null) } catch (_: Throwable) {}
             try { mp.setOnCompletionListener(null) } catch (_: Throwable) {}
             try { mp.setOnErrorListener(null) } catch (_: Throwable) {}
+            try { mp.setOnInfoListener(null) } catch (_: Throwable) {}
             try { if (mp.isPlaying) mp.stop() } catch (_: Throwable) {}
             try { mp.reset() } catch (_: Throwable) {}
             try { mp.release() } catch (_: Throwable) {}
@@ -1392,6 +1447,8 @@ class YandexMusicPlayer(private val context: Context) {
                 if (expectedGeneration != null) {
                     isPlaying = false
                     isPaused = false
+                    fastPlaying = false
+                    releaseWifiLock()
                     updateMediaSessionLocked()
                 }
                 lastError = msg
@@ -1403,6 +1460,8 @@ class YandexMusicPlayer(private val context: Context) {
             isBuffering = false
             isPlaying = false
             isPaused = false
+            fastPlaying = false
+            releaseWifiLock()
             currentAccount = currentAccount.copy(loggedIn = false)
             lastError = "AUTH_REQUIRED: $msg"
         }

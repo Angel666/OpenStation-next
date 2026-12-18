@@ -61,7 +61,7 @@ public:
 
 private:
     void worker_loop();
-    void poll_kernel_and_props(AdbLiveStatus& st, int listen_port) const;
+    void poll_kernel_and_props(AdbLiveStatus& st, int listen_port, bool check_gadget = true) const;
     void check_and_fix_wifi_power_save(AdbLiveStatus& st, bool apply_fix);
     void sync_disabled_marker(bool enabled) const;
     bool pause_guard_active() const;
@@ -98,10 +98,12 @@ private:
     std::chrono::steady_clock::time_point last_repair_tp_{};
     std::chrono::steady_clock::time_point last_pwrsave_check_tp_{};
     std::chrono::steady_clock::time_point last_settings_sync_tp_{};
+    std::chrono::steady_clock::time_point last_gadget_check_tp_{};
     bool settings_synced_after_boot_ = false;
     bool mismatch_seen_ = false;
     std::chrono::steady_clock::time_point first_mismatch_tp_{};
     int usb_only_drift_attempts_ = 0;
+    mutable bool persist_port_denied_{false};
 };
 
 } // namespace openstation

@@ -64,6 +64,7 @@ internal data class DspCommand(
 )
 
 internal object DspEffectMapper {
+    val DEFAULT_PRE_EQ_FREQS = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
     val DEFAULT_POST_EQ_FREQS = floatArrayOf(40f, 110f, 320f, 1800f, 6500f, 13500f)
     val DEFAULT_MBC_CUTOFFS = floatArrayOf(240f, 3200f, 22000f)
 
@@ -84,6 +85,63 @@ internal object DspEffectMapper {
         return out
     }
 
+    /**
+     * Prevents digital full-scale clipping and limiter pumping when PreEQ (10-band + bass boost),
+     * MBC postGain, and PostEQ stack positive boosts on a 0 dBFS stream.
+     */
+    fun compensateHeadroom(
+        cmd: DspCommand,
+        preEqBands10: FloatArray?,
+        preEqFreqs: FloatArray = DEFAULT_PRE_EQ_FREQS
+    ): DspCommand {
+        val hasPreEq = preEqBands10 != null && preEqBands10.size >= preEqFreqs.size && preEqFreqs.isNotEmpty()
+        val preGains = if (hasPreEq) {
+            FloatArray(preEqFreqs.size) { i ->
+                val v = preEqBands10!![i]
+                if (v.isFinite()) v.coerceIn(-12f, 12f) else 0f
+            }
+        } else {
+            FloatArray(0)
+        }
+
+        val postActive = cmd.enabled && cmd.postEqBands.any { abs(it.gainDb) > 0.02f }
+        val postFreqs = if (postActive) FloatArray(cmd.postEqBands.size) { cmd.postEqBands[it].cutoffHz } else FloatArray(0)
+        val postGains = if (postActive) FloatArray(cmd.postEqBands.size) { cmd.postEqBands[it].gainDb } else FloatArray(0)
+
+        fun mbcGainAt(hz: Float): Float {
+            if (!cmd.mbcEnabled || cmd.mbcBands.isEmpty()) return 0f
+            val band = cmd.mbcBands.firstOrNull { hz <= it.cutoffHz } ?: cmd.mbcBands.last()
+            return if (band.enabled) (band.preGainDb + band.postGainDb) else 0f
+        }
+
+        var peakBoostDb = 0f
+        for (hz in preEqFreqs) {
+            val pre = if (hasPreEq) EqBandSelection.gainAtFrequency(preEqFreqs, preGains, hz) else 0f
+            val post = if (postActive && postFreqs.isNotEmpty()) EqBandSelection.gainAtFrequency(postFreqs, postGains, hz) else 0f
+            peakBoostDb = maxOf(peakBoostDb, pre + post + mbcGainAt(hz))
+        }
+        for (hz in postFreqs) {
+            val pre = if (hasPreEq) EqBandSelection.gainAtFrequency(preEqFreqs, preGains, hz) else 0f
+            val post = EqBandSelection.gainAtFrequency(postFreqs, postGains, hz)
+            peakBoostDb = maxOf(peakBoostDb, pre + post + mbcGainAt(hz))
+        }
+
+        val limPost = if (cmd.limiter.enabled) cmd.limiter.postGainDb else 0f
+        val effectiveLim = if (cmd.limiter.enabled) {
+            cmd.limiter.copy(attackMs = minOf(cmd.limiter.attackMs, 0.5f))
+        } else {
+            cmd.limiter
+        }
+
+        if (peakBoostDb <= 0.25f && limPost <= 0.05f) {
+            return if (effectiveLim != cmd.limiter) cmd.copy(limiter = effectiveLim) else cmd
+        }
+
+        val maxAllowedPreGain = (-(peakBoostDb + limPost + 0.75f)).coerceIn(-18f, 12f)
+        val compensatedPreGain = minOf(cmd.preGainDb, maxAllowedPreGain).coerceIn(-18f, 12f)
+        return cmd.copy(preGainDb = compensatedPreGain, limiter = effectiveLim)
+    }
+
     fun resolveDspCommand(
         enabled: Boolean,
         preset: String,
@@ -94,7 +152,7 @@ internal object DspEffectMapper {
         limiterInput: LimiterInputSpec?
     ): DspCommand {
         val cleanPreset = preset.ifBlank { "studio" }
-        val cleanPreGain = if (enabled) finiteOr(preGainDb, 0f).coerceIn(-12f, 12f) else 0f
+        val cleanPreGain = if (enabled) finiteOr(preGainDb, 0f).coerceIn(-18f, 12f) else 0f
 
         val postBands = ArrayList<PostEqBandSpec>(DEFAULT_POST_EQ_FREQS.size)
         for (i in DEFAULT_POST_EQ_FREQS.indices) {
