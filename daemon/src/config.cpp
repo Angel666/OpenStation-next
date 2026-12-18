@@ -103,7 +103,7 @@ std::string sanitize_github_repo(const std::string& raw) {
     if (slash == std::string::npos || slash == 0 || slash + 1 >= s.size() ||
         s.find('/', slash + 1) != std::string::npos || s.find("..") != std::string::npos ||
         s.size() > 128) {
-        return "Olegu621/OPENSTATION";
+        return "Angel666/OpenStation-next";
     }
     std::string owner = s.substr(0, slash);
     std::string repo = s.substr(slash + 1);
@@ -117,7 +117,7 @@ std::string sanitize_github_repo(const std::string& raw) {
         }
         return true;
     };
-    if (!valid_part(owner) || !valid_part(repo)) return "Olegu621/OPENSTATION";
+    if (!valid_part(owner) || !valid_part(repo)) return "Angel666/OpenStation-next";
     return s;
 }
 

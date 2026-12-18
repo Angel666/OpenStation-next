@@ -11,7 +11,7 @@
 param(
     [string]$RomDir = "",
     [string]$RomZip = "",
-    [string]$ReleaseRepo = "Olegu621/OPENSTATION",
+    [string]$ReleaseRepo = "Angel666/OpenStation-next",
     [string]$Revision = "auto",
     [switch]$WipeData,
     [switch]$KeepData,

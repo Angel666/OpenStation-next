@@ -1638,7 +1638,7 @@ fun OtaUpdateModal(
     val o = state.otaJson
     val instVer = o?.optString("installedVersion", BuildConfig.VERSION_NAME) ?: BuildConfig.VERSION_NAME
     val latVer = o?.optString("latestVersion", "").orEmpty()
-    val repo = o?.optString("repo", "Olegu621/OPENSTATION") ?: "Olegu621/OPENSTATION"
+    val repo = o?.optString("repo", "Angel666/OpenStation-next") ?: "Angel666/OpenStation-next"
     val st = o?.optString("state", "idle") ?: "idle"
     val busy = o?.optBoolean("busy", false) == true
     val avail = o?.optBoolean("updateAvailable", false) == true

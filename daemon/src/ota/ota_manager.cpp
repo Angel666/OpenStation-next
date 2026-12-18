@@ -44,7 +44,7 @@ constexpr const char* kBootAnimRomStockPath = "/system/openstation/bootanimation
 constexpr const char* kBootAnimOpenStationShaPath = "/data/local/openstation/bootanim_openstation.sha256";
 constexpr const char* kBootAnimCustomShaPath = "/data/local/openstation/bootanim_custom.sha256";
 constexpr const char* kBootAnimUploadTmpPath = "/data/local/openstation/bootanim_upload.zip";
-constexpr size_t kMaxArtifactBytes = 32ULL * 1024ULL * 1024ULL;
+constexpr size_t kMaxArtifactBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr size_t kMaxBootAnimBytes = 24ULL * 1024ULL * 1024ULL;
 constexpr uint64_t kMinFreeDataBytes = 40ULL * 1024ULL * 1024ULL;
 

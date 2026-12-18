@@ -590,7 +590,7 @@
       const ota = {};
       if ($("otaAutoCheck")) ota.autoCheck = $("otaAutoCheck").checked;
       if ($("otaSyncBootanim")) ota.syncBootanimation = $("otaSyncBootanim").checked;
-      if ($("otaRepo")) ota.repo = $("otaRepo").value.trim() || "Olegu621/OPENSTATION";
+      if ($("otaRepo")) ota.repo = $("otaRepo").value.trim() || "Angel666/OpenStation-next";
       if ($("otaBranch")) ota.branch = $("otaBranch").value.trim() || "main";
       payload.ota = ota;
     }
@@ -1573,7 +1573,7 @@
         $("mqttPass").placeholder = cfg.mqtt?.passwordConfigured ? "Пароль сохранён; пустое поле оставляет его без изменений" : "Пароль MQTT";
       }
       if ($("mqttTopic")) $("mqttTopic").value = cfg.mqtt?.baseTopic || "openstation/station_max";
-      if ($("otaRepo")) $("otaRepo").value = cfg.ota?.repo || "Olegu621/OPENSTATION";
+      if ($("otaRepo")) $("otaRepo").value = cfg.ota?.repo || "Angel666/OpenStation-next";
       if ($("otaBranch")) $("otaBranch").value = cfg.ota?.branch || "main";
       if ($("otaAutoCheck")) $("otaAutoCheck").checked = cfg.ota?.autoCheck !== false;
       if ($("otaSyncBootanim")) $("otaSyncBootanim").checked = cfg.ota?.syncBootanimation !== false;
@@ -3933,7 +3933,7 @@
     $("btnOtaCheck").addEventListener("click", async () => {
       try {
         const body = {
-          repo: ($("otaRepo")?.value.trim()) || "Olegu621/OPENSTATION",
+          repo: ($("otaRepo")?.value.trim()) || "Angel666/OpenStation-next",
           branch: ($("otaBranch")?.value.trim()) || "main",
           autoCheck: $("otaAutoCheck") ? $("otaAutoCheck").checked : true,
           syncBootanimation: $("otaSyncBootanim") ? $("otaSyncBootanim").checked : true

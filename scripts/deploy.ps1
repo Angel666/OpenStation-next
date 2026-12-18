@@ -15,7 +15,7 @@ param(
     [string]$DeviceSerial = "",
     [string]$GeminiApiKey = $env:GEMINI_API_KEY,
     [string]$PrivateDnsHost = "dns.comss.one",
-    [string]$ReleaseRepo = "Olegu621/OPENSTATION",
+    [string]$ReleaseRepo = "Angel666/OpenStation-next",
     [ValidateSet("auto", "adb", "ssh")]
     [string]$Transport = "auto",
     [string]$SshHost = "",

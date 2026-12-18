@@ -187,7 +187,7 @@ struct MqttConfig {
 struct OtaConfig {
     bool auto_check = true;
     bool sync_bootanimation = true;
-    std::string repo = "Olegu621/OPENSTATION";
+    std::string repo = "Angel666/OpenStation-next";
     std::string branch = "main";
 };
 

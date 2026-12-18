@@ -192,15 +192,15 @@ foreach ($s in $sources) {
         Copy-Item -Force $s.Src $dst
     }
     $item = Get-Item $dst
-    if ($s.Key -in @("daemon", "launcher", "ime") -and $item.Length -gt 32MB) {
-        throw "OTA не примет $($s.FileName): размер превышает 32 МиБ."
+    if ($s.Key -in @("daemon", "launcher", "ime") -and $item.Length -gt 64MB) {
+        throw "OTA не примет $($s.FileName): размер превышает 64 МиБ."
     }
     $hash = (Get-FileHash -Path $dst -Algorithm SHA256).Hash.ToLowerInvariant()
     $filesManifest[$s.Key] = [ordered]@{
         fileName = $s.FileName
         size     = [int64]$item.Length
         sha256   = $hash
-        url      = "https://github.com/Olegu621/OPENSTATION/releases/download/v$Version/$($s.FileName)"
+        url      = "https://github.com/Angel666/OpenStation-next/releases/download/v$Version/$($s.FileName)"
     }
     Write-Host ("  + {0,-26} {1,8:N0} байт  sha256:{2}..." -f $s.FileName, $item.Length, $hash.Substring(0, 16)) -ForegroundColor Gray
 }

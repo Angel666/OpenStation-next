@@ -319,7 +319,7 @@ try {
         ota = [ordered]@{
             autoCheck         = $true
             syncBootanimation = $true
-            repo              = "Olegu621/OPENSTATION"
+            repo              = "Angel666/OpenStation-next"
             branch            = "main"
         }
     }
