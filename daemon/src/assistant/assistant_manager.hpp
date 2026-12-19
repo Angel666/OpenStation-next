@@ -145,6 +145,7 @@ private:
     void announcement_worker_loop();
 
     void set_state(AssistantState st);
+    void notify_state_change(AssistantState prev, AssistantState st);
     void append_history(const std::string& role, const std::string& text);
     void emit_event(const std::string& kind, const std::string& role = "", const std::string& text = "");
     void set_error(const std::string& msg, bool play_chime = true);

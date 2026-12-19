@@ -94,6 +94,7 @@ constexpr const char* kStockAgentMigratedPath = "/data/local/openstation/.stock_
 constexpr const char* kVoiceTimeoutMigratedPath = "/data/local/openstation/.voice_timeout_164";
 constexpr const char* kSmartProxyMigratedPath = "/data/local/openstation/.smart_proxy_1625";
 constexpr const char* kVqeInputMigratedPath = "/data/local/openstation/.vqe_input_1627";
+constexpr const char* kWakePreRollMigratedPath = "/data/local/openstation/.wake_preroll_203";
 constexpr const char* kDspRestoredPath = "/data/local/openstation/.dsp_restored_1638";
 
 using openstation::g_stop;
@@ -357,6 +358,15 @@ int main(int argc, char** argv) {
             LOGI("Main", "Updated the default assistant follow-up timeout to 4 seconds");
         }
         if (saved) write_text_file_atomic(kVoiceTimeoutMigratedPath, "1\n");
+    }
+    if (loaded_cfg && !file_exists_plain(kWakePreRollMigratedPath)) {
+        bool saved = true;
+        if (cfg.assistant.pre_roll_ms == 450) {
+            cfg.assistant.pre_roll_ms = 900;
+            saved = cfg.save();
+            LOGI("Main", "Updated default wake pre-roll buffer from 450 ms to 900 ms");
+        }
+        if (saved) write_text_file_atomic(kWakePreRollMigratedPath, "1\n");
     }
     if (!file_exists_plain(kStockAgentMigratedPath)) {
         if (!cfg.assistant.agent_mode) {
@@ -2749,7 +2759,7 @@ int main(int argc, char** argv) {
         audio.clear_playback_queue();
     };
     acb.is_playback_or_tail_active = [&]() -> bool {
-        return audio.is_playback_or_tail_active();
+        return audio.is_non_chime_playback_or_tail_active();
     };
     acb.is_alarm_ringing = [&]() -> bool {
         std::lock_guard<std::mutex> lk(alarm_mu);

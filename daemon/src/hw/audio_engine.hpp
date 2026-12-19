@@ -55,7 +55,8 @@ public:
     void set_spectrum_needed_cb(SpectrumNeededCallback cb);
     void push_external_spectrum(const std::array<float, 24>& bands);
 
-    void play_pcm(const int16_t* samples, size_t frame_count, int sample_rate, int channels, bool clocked = false);
+    void play_pcm(const int16_t* samples, size_t frame_count, int sample_rate, int channels,
+                  bool clocked = false, bool wake_chime = false);
     void clear_playback_queue();
     void play_test_tone(int freq_hz = 440, int duration_ms = 700, bool sweep = false);
     void play_wake_chime();
@@ -66,6 +67,7 @@ public:
     void play_bt_chime(const std::string& kind);
     bool is_playing() const { return playing_active_.load(); }
     bool is_playback_or_tail_active(int tail_ms = 300) const;
+    bool is_non_chime_playback_or_tail_active(int tail_ms = 300) const;
     float playback_level() const { return playback_rms_.load(); }
     float processed_noise_level() const { return last_noise_floor_.load() * last_agc_gain_.load(); }
 
@@ -78,6 +80,7 @@ public:
 private:
     struct PlayChunk {
         bool clocked = false;
+        bool wake_chime = false;
         uint64_t epoch = 0;
         std::vector<int16_t> samples_48k_stereo;
     };
@@ -118,9 +121,11 @@ private:
     std::atomic<bool> mic_muted_{false};
     std::atomic<bool> reopen_capture_{false};
     std::atomic<bool> playing_active_{false};
+    std::atomic<bool> non_chime_playing_active_{false};
     std::atomic<uint64_t> playback_epoch_{0};
     std::atomic<int64_t> last_capture_ms_{0};
     std::atomic<int64_t> last_playback_end_ms_{0};
+    std::atomic<int64_t> last_non_chime_playback_end_ms_{0};
     std::atomic<float> playback_rms_{0.0f};
     std::atomic<bool> aaudio_loaded_{false};
     std::atomic<int> active_channels_{0};

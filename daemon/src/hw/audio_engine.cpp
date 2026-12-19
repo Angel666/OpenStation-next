@@ -642,6 +642,7 @@ void AudioEngine::process_frame(const int16_t* interleaved, size_t frames, int c
             const bool is_raw_multi = (tracked_ch >= 8);
             const bool is_vqe = (tracked_ch <= 2);
             const bool pb_tail = is_playback_or_tail_active(600);
+            const bool pb_tail_speech_guard = is_non_chime_playback_or_tail_active(600);
             const float min_gain = 0.50f;
             const float max_gain = is_raw_multi ? (8.0f + sens_norm * 24.0f) :
                                    is_vqe       ? vqe_max_speech_gain(sens_norm) :
@@ -670,8 +671,9 @@ void AudioEngine::process_frame(const int16_t* interleaved, size_t frames, int c
             bool speech_present = (raw_rms > speech_trig);
 
             float prev_gain = agc_gain_;
-            if (is_vqe && pb_tail) {
-                // During playback + echo tail, hold AGC near idle gain instead of amplifying residual speaker leakage.
+            if (is_vqe && pb_tail_speech_guard) {
+                // During reply/media playback + echo tail, hold AGC near idle gain instead of amplifying residual speaker leakage.
+                // Short wake chimes must not clamp AGC down right as the user starts speaking their command.
                 agc_hold_frames_ = 0;
                 agc_gain_ = agc_gain_ * 0.85f + ready_gain * 0.15f;
             } else if (speech_present) {
@@ -1534,7 +1536,8 @@ void AudioEngine::set_first_sound_cb(FirstSoundCallback cb) {
     first_sound_cb_ = std::move(cb);
 }
 
-void AudioEngine::play_pcm(const int16_t* samples, size_t frame_count, int sample_rate, int channels, bool clocked) {
+void AudioEngine::play_pcm(const int16_t* samples, size_t frame_count, int sample_rate, int channels,
+                         bool clocked, bool wake_chime) {
     if (!samples || frame_count == 0 || sample_rate <= 0 || channels <= 0) return;
 
     FirstSoundCallback first_sound;
@@ -1549,6 +1552,7 @@ void AudioEngine::play_pcm(const int16_t* samples, size_t frame_count, int sampl
     const size_t out_frames = static_cast<size_t>(std::ceil(frame_count / ratio));
     PlayChunk chunk;
     chunk.clocked = clocked;
+    chunk.wake_chime = wake_chime;
     chunk.samples_48k_stereo.resize(out_frames * 2);
 
     for (size_t i = 0; i < out_frames; ++i) {
@@ -1602,6 +1606,11 @@ void AudioEngine::clear_playback_queue() {
             play_q_.pop();
         }
         playback_rms_.store(0.0f);
+        if (non_chime_playing_active_.exchange(false)) {
+            // Leave only a brief (~60 ms) hardware drain guard when playback is explicitly interrupted
+            // so wake-word barge-in does not drop the opening syllables of the user's command.
+            last_non_chime_playback_end_ms_.store(steady_now_ms() - 240);
+        }
     }
     play_cv_.notify_all();
 }
@@ -1609,6 +1618,13 @@ void AudioEngine::clear_playback_queue() {
 bool AudioEngine::is_playback_or_tail_active(int tail_ms) const {
     if (playing_active_.load()) return true;
     int64_t end_ms = last_playback_end_ms_.load();
+    if (end_ms <= 0) return false;
+    return (steady_now_ms() - end_ms) < static_cast<int64_t>(tail_ms);
+}
+
+bool AudioEngine::is_non_chime_playback_or_tail_active(int tail_ms) const {
+    if (non_chime_playing_active_.load()) return true;
+    int64_t end_ms = last_non_chime_playback_end_ms_.load();
     if (end_ms <= 0) return false;
     return (steady_now_ms() - end_ms) < static_cast<int64_t>(tail_ms);
 }
@@ -1633,7 +1649,7 @@ void AudioEngine::play_wake_chime() {
         pcm[i * 2] = v;
         pcm[i * 2 + 1] = v;
     }
-    play_pcm(pcm.data(), static_cast<size_t>(total), sr, 2);
+    play_pcm(pcm.data(), static_cast<size_t>(total), sr, 2, false, true);
 }
 
 void AudioEngine::play_error_chime() {
@@ -2010,7 +2026,13 @@ bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& 
         }
     };
 
-    auto write_chunk_alsa = [&](const std::vector<int16_t>& buf, size_t& off, uint64_t ep) -> bool {
+    bool active_non_chime = !chunk.wake_chime;
+    if (active_non_chime) {
+        non_chime_playing_active_.store(true);
+    }
+
+    auto write_chunk_alsa = [&](const std::vector<int16_t>& buf, size_t& off, uint64_t ep,
+                                bool track_non_chime) -> bool {
         size_t total_frames = buf.size() / 2;
         bool need_spec = static_cast<bool>(spec_cb_);
         if (need_spec) {
@@ -2032,14 +2054,18 @@ bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& 
             emit_playback_metrics_and_ref(buf.data() + off * 2, to_send, need_spec,
                                           reference_sum, reference_samples, mono16k, playback_reference);
             off += to_send;
-            last_playback_end_ms_.store(steady_now_ms());
+            const int64_t now_ms = steady_now_ms();
+            last_playback_end_ms_.store(now_ms);
+            if (track_non_chime) {
+                last_non_chime_playback_end_ms_.store(now_ms);
+            }
         }
         return running_.load() && playback_epoch_.load() == ep;
     };
 
     PlaybackKeepaliveTracker keepalive;
     const int period_ms = std::max(1, static_cast<int>((static_cast<uint64_t>(period) * 1000ULL) / 48000ULL));
-    bool ok_stream = write_chunk_alsa(chunk.samples_48k_stereo, chunk_off, active_epoch);
+    bool ok_stream = write_chunk_alsa(chunk.samples_48k_stereo, chunk_off, active_epoch, active_non_chime);
     if (ok_stream) {
         has_chunk = false;
         chunk_off = 0;
@@ -2070,8 +2096,14 @@ bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& 
             if (keepalive.on_empty_step(period_ms) == PlaybackGapAction::CloseStream) break;
             if (keepalive.consume_tail_done_edge()) {
                 playback_rms_.store(0.0f);
-                last_playback_end_ms_.store(steady_now_ms());
+                const int64_t now_ms = steady_now_ms();
+                last_playback_end_ms_.store(now_ms);
+                if (active_non_chime) {
+                    last_non_chime_playback_end_ms_.store(now_ms);
+                    active_non_chime = false;
+                }
                 playing_active_.store(false);
+                non_chime_playing_active_.store(false);
             }
             std::fill(pad_buf.begin(), pad_buf.end(), 0);
             if (!write_alsa_period(pad_buf.data())) {
@@ -2086,8 +2118,10 @@ bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& 
         has_chunk = !chunk.samples_48k_stereo.empty();
         if (!has_chunk) continue;
         playing_active_.store(true);
+        active_non_chime = !chunk.wake_chime;
+        non_chime_playing_active_.store(active_non_chime);
         keepalive.on_real_audio();
-        ok_stream = write_chunk_alsa(chunk.samples_48k_stereo, chunk_off, active_epoch);
+        ok_stream = write_chunk_alsa(chunk.samples_48k_stereo, chunk_off, active_epoch, active_non_chime);
         if (ok_stream) {
             has_chunk = false;
             chunk_off = 0;
@@ -2101,11 +2135,17 @@ bool AudioEngine::play_alsa_fallback(PlayChunk& chunk, bool& has_chunk, size_t& 
         ioctl(fd, SNDRV_PCM_IOCTL_DROP);
     }
     ::close(fd);
+    const bool cleared_by_epoch = (playback_epoch_.load() != active_epoch);
     playback_rms_.store(0.0f);
     if (!keepalive.tail_reported_done) {
-        last_playback_end_ms_.store(steady_now_ms());
+        const int64_t now_ms = steady_now_ms();
+        last_playback_end_ms_.store(now_ms);
+        if (active_non_chime && !cleared_by_epoch) {
+            last_non_chime_playback_end_ms_.store(now_ms);
+        }
     }
     playing_active_.store(false);
+    non_chime_playing_active_.store(false);
     has_chunk = false;
     return true;
 }
@@ -2192,6 +2232,8 @@ void AudioEngine::playback_loop() {
             aaudio_playback_error_.clear();
         }
         playing_active_.store(true);
+        bool active_non_chime = !chunk.wake_chime;
+        non_chime_playing_active_.store(active_non_chime);
         std::vector<int16_t> mono16k;
         mono16k.reserve(512);
         std::vector<int16_t> playback_reference;
@@ -2218,7 +2260,8 @@ void AudioEngine::playback_loop() {
             return running_.load() && playback_epoch_.load() == ep;
         };
 
-        auto write_chunk = [&](const std::vector<int16_t>& buf, size_t& off, uint64_t ep, bool& disconnected) -> bool {
+        auto write_chunk = [&](const std::vector<int16_t>& buf, size_t& off, uint64_t ep,
+                               bool& disconnected, bool track_non_chime) -> bool {
             disconnected = false;
             size_t total_frames = buf.size() / 2;
             bool need_spec = static_cast<bool>(spec_cb_);
@@ -2236,7 +2279,11 @@ void AudioEngine::playback_loop() {
                 emit_playback_metrics_and_ref(buf.data() + off * 2, static_cast<size_t>(wr), need_spec,
                                               reference_sum, reference_samples, mono16k, playback_reference);
                 off += static_cast<size_t>(wr);
-                last_playback_end_ms_.store(steady_now_ms());
+                const int64_t now_ms = steady_now_ms();
+                last_playback_end_ms_.store(now_ms);
+                if (track_non_chime) {
+                    last_non_chime_playback_end_ms_.store(now_ms);
+                }
             }
             return running_.load() && playback_epoch_.load() == ep;
         };
@@ -2248,7 +2295,7 @@ void AudioEngine::playback_loop() {
             ? true
             : write_aaudio_silence(kWarmupFrames, active_epoch, disconnected);
         if (ok_stream) {
-            ok_stream = write_chunk(chunk.samples_48k_stereo, chunk_off, active_epoch, disconnected);
+            ok_stream = write_chunk(chunk.samples_48k_stereo, chunk_off, active_epoch, disconnected, active_non_chime);
         }
         PlaybackKeepaliveTracker keepalive;
         if (ok_stream) {
@@ -2283,8 +2330,14 @@ void AudioEngine::playback_loop() {
                 if (keepalive.on_empty_step(20) == PlaybackGapAction::CloseStream) break;
                 if (keepalive.consume_tail_done_edge()) {
                     playback_rms_.store(0.0f);
-                    last_playback_end_ms_.store(steady_now_ms());
+                    const int64_t now_ms = steady_now_ms();
+                    last_playback_end_ms_.store(now_ms);
+                    if (active_non_chime) {
+                        last_non_chime_playback_end_ms_.store(now_ms);
+                        active_non_chime = false;
+                    }
                     playing_active_.store(false);
+                    non_chime_playing_active_.store(false);
                 }
                 if (!write_aaudio_silence(kStepFrames, active_epoch, disconnected)) {
                     ok_stream = false;
@@ -2299,8 +2352,10 @@ void AudioEngine::playback_loop() {
             has_chunk = !chunk.samples_48k_stereo.empty();
             if (!has_chunk) continue;
             playing_active_.store(true);
+            active_non_chime = !chunk.wake_chime;
+            non_chime_playing_active_.store(active_non_chime);
             keepalive.on_real_audio();
-            ok_stream = write_chunk(chunk.samples_48k_stereo, chunk_off, active_epoch, disconnected);
+            ok_stream = write_chunk(chunk.samples_48k_stereo, chunk_off, active_epoch, disconnected, active_non_chime);
             if (ok_stream) {
                 has_chunk = false;
                 chunk_off = 0;
@@ -2312,11 +2367,17 @@ void AudioEngine::playback_loop() {
             disconnected && has_chunk && chunk_off < (chunk.samples_48k_stereo.size() / 2) &&
             running_.load() && playback_epoch_.load() == active_epoch;
 
+        const bool cleared_by_epoch = (playback_epoch_.load() != active_epoch);
         playback_rms_.store(0.0f);
         if (!keepalive.tail_reported_done) {
-            last_playback_end_ms_.store(steady_now_ms());
+            const int64_t now_ms = steady_now_ms();
+            last_playback_end_ms_.store(now_ms);
+            if (active_non_chime && !cleared_by_epoch) {
+                last_non_chime_playback_end_ms_.store(now_ms);
+            }
         }
         playing_active_.store(false);
+        non_chime_playing_active_.store(false);
         g_aa.stream_requestStop(out_s);
         g_aa.stream_close(out_s);
 

@@ -530,9 +530,9 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
         return;
     }
 
-    const AssistantState st = state_.load();
-    const bool reply_active = (st == AssistantState::Speaking || st == AssistantState::Thinking);
-    const bool playback_active = is_playback_or_reply_guard_active(
+    AssistantState st = state_.load();
+    bool reply_active = (st == AssistantState::Speaking || st == AssistantState::Thinking);
+    bool playback_active = is_playback_or_reply_guard_active(
         cb_.is_playback_or_tail_active && cb_.is_playback_or_tail_active(),
         reply_active);
     const int64_t now_ms = steady_now_ms();
@@ -572,26 +572,42 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
     const bool vqe_reply = should_allow_wake_interrupt(reply_active, vqe_input);
     const bool wake_during_reply = vqe_reply && c.wake_word_enabled;
     const bool alarm_ringing = cb_.is_alarm_ringing && cb_.is_alarm_ringing();
+    bool handed_off_to_tx = false;
     if (idle || vqe_reply) {
         if (idle && !alarm_ringing && (now_ms < wake_suppress_until_ms_.load() || playback_active)) return;
 
         // Keep the words that immediately follow the wake phrase or voice barge-in.
         size_t max_pre = static_cast<size_t>(std::max(0, c.pre_roll_ms)) * 16U;
-        if (max_pre > 0) {
+        {
             std::lock_guard<std::mutex> lk(pre_mu_);
-            if (pre_ring_.size() != max_pre) {
-                pre_ring_.assign(max_pre, 0);
-                pre_head_ = 0;
-                pre_count_ = 0;
-            }
-            for (size_t i = 0; i < count; ++i) {
-                pre_ring_[pre_head_] = samples[i];
-                pre_head_ = (pre_head_ + 1) % max_pre;
-                if (pre_count_ < max_pre) ++pre_count_;
+            const AssistantState cur_st = state_.load();
+            const bool still_idle = (cur_st == AssistantState::Idle || cur_st == AssistantState::Error);
+            const bool still_vqe_reply = should_allow_wake_interrupt(
+                cur_st == AssistantState::Speaking || cur_st == AssistantState::Thinking,
+                vqe_input);
+            if ((idle && !still_idle) || (!idle && !still_vqe_reply)) {
+                handed_off_to_tx = true;
+                st = cur_st;
+                reply_active = (st == AssistantState::Speaking || st == AssistantState::Thinking);
+                playback_active = is_playback_or_reply_guard_active(
+                    cb_.is_playback_or_tail_active && cb_.is_playback_or_tail_active(),
+                    reply_active);
+            } else if (max_pre > 0) {
+                if (pre_ring_.size() != max_pre) {
+                    pre_ring_.assign(max_pre, 0);
+                    pre_head_ = 0;
+                    pre_count_ = 0;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    pre_ring_[pre_head_] = samples[i];
+                    pre_head_ = (pre_head_ + 1) % max_pre;
+                    if (pre_count_ < max_pre) ++pre_count_;
+                }
             }
         }
 
-        if ((idle || wake_during_reply) && stock_cfg && (alarm_ringing || now_ms >= wake_suppress_until_ms_.load())) {
+        if (!handed_off_to_tx && (idle || wake_during_reply) && stock_cfg &&
+            (alarm_ringing || now_ms >= wake_suppress_until_ms_.load())) {
             const size_t active = stock_phrase_index(c);
             bool health_changed = false;
             bool fallback_now = false;
@@ -639,14 +655,14 @@ void AssistantManager::feed_audio_16k(const int16_t* samples, size_t count, floa
         }
 
         const bool stock_active = is_stock_wake_active(c);
-        if ((idle || wake_during_reply) &&
+        if (!handed_off_to_tx && (idle || wake_during_reply) &&
             (!stock_active ? (c.wake_word_enabled || (idle && c.quick_commands)) : (idle && c.quick_commands))) {
             wake_word_.set_paused(false);
             wake_word_.feed_audio_16k(samples, count, noise_rms, wake_during_reply);
-        } else if (!idle && !wake_during_reply) {
+        } else if (handed_off_to_tx || (!idle && !wake_during_reply)) {
             wake_word_.set_paused(true);
         }
-        if (idle) return;
+        if (idle && !handed_off_to_tx) return;
     } else {
         wake_word_.set_paused(true);
     }
@@ -1115,11 +1131,13 @@ bool AssistantManager::start_session_internal(TriggerSource src,
                                                : (wake_kw.empty() ? "manual" : wake_kw);
     }
 
-    // Prepare initial audio queue
+    // Atomically transfer the pre-roll ring to tx_pcm_ and enter Connecting so no
+    // 20 ms capture frame at the Idle -> Connecting boundary is dropped or reordered.
+    AssistantState prev_state = AssistantState::Idle;
     {
+        std::scoped_lock lk(pre_mu_, tx_mu_);
         std::vector<int16_t> snap_pre;
         if (src == TriggerSource::WakeWord) {
-            std::lock_guard<std::mutex> plk(pre_mu_);
             if (pre_count_ > 0 && !pre_ring_.empty()) {
                 snap_pre.reserve(pre_count_);
                 size_t cap = pre_ring_.size();
@@ -1128,27 +1146,23 @@ bool AssistantManager::start_session_internal(TriggerSource src,
                     snap_pre.push_back(pre_ring_[(start_idx + i) % cap]);
                 }
             }
-            pre_head_ = 0;
-            pre_count_ = 0;
-        } else {
-            std::lock_guard<std::mutex> plk(pre_mu_);
-            pre_head_ = 0;
-            pre_count_ = 0;
         }
+        pre_head_ = 0;
+        pre_count_ = 0;
 
-        std::lock_guard<std::mutex> tlk(tx_mu_);
         tx_pcm_ = std::move(snap_pre);
         tx_texts_.clear();
         if (src == TriggerSource::Text && !initial_text.empty()) {
             tx_texts_.push_back(initial_text);
         }
+        prev_state = state_.exchange(AssistantState::Connecting);
     }
 
     if (src != TriggerSource::Text && interrupted_session == 0 && c.chime_enabled && cb_.play_wake_chime) {
         cb_.play_wake_chime();
     }
 
-    set_state(AssistantState::Connecting);
+    notify_state_change(prev_state, AssistantState::Connecting);
     // Plugin alerts/previews/greetings are service prompts, not the user's words: keep them
     // out of the chat history and of the transcript plugins see (persona memory).
     if (src == TriggerSource::Text && !initial_text.empty() && style == SessionStyle::Normal) {
@@ -1162,6 +1176,10 @@ bool AssistantManager::start_session_internal(TriggerSource src,
 
 void AssistantManager::set_state(AssistantState st) {
     AssistantState prev = state_.exchange(st);
+    notify_state_change(prev, st);
+}
+
+void AssistantManager::notify_state_change(AssistantState prev, AssistantState st) {
     if (prev == st) return;
 
     if (cb_.set_visual_state) {
@@ -2356,7 +2374,8 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
     int64_t initial_speech_ms = last_speech_ms_.load();
     int64_t initial_voice_ms = last_voice_ms_.load();
     bool audio_sent_since_end = false;
-    int64_t last_audio_end_ms = steady_now_ms() - (src == TriggerSource::WakeWord ? std::max(0, cfg_snap.pre_roll_ms) : 0);
+    int64_t last_audio_end_ms = initial_live_audio_end_ms(
+        steady_now_ms(), src == TriggerSource::WakeWord, cfg_snap.pre_roll_ms);
 
     auto send_client_text = [&](const std::string& t) -> bool {
         using json::Value;
@@ -2533,7 +2552,8 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
         initial_speech_ms = last_speech_ms_.load();
         initial_voice_ms = last_voice_ms_.load();
         audio_sent_since_end = false;
-        last_audio_end_ms = steady_now_ms() - (src == TriggerSource::WakeWord ? std::max(0, cfg_snap.pre_roll_ms) : 0);
+        last_audio_end_ms = initial_live_audio_end_ms(
+            steady_now_ms(), src == TriggerSource::WakeWord, cfg_snap.pre_roll_ms);
 
         auto handle_server_json = [&](const std::string& raw) -> bool {
             json::Value msg;

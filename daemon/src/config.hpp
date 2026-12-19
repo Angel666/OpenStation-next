@@ -156,7 +156,7 @@ struct AssistantConfig {
     bool free_barge_in = false;
     bool quiet_whisper_reply = false;
     bool speaker_recognition = true;
-    int pre_roll_ms = 450;
+    int pre_roll_ms = 900;
     int follow_up_sec = 4;
     int max_session_sec = 120;
     int vad_silence_ms = 900;

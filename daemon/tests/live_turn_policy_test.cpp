@@ -111,5 +111,19 @@ int main() {
     assert(!should_allow_wake_interrupt(true, false));
     assert(should_allow_wake_interrupt(true, true));
 
+    // Bounding initial audioStreamEnd baseline keeps a 900 ms pre-roll ring from letting
+    // the wake-word utterance itself immediately close the turn before user speech.
+    assert(initial_live_audio_end_ms(10000, false, 900) == 10000);
+    assert(initial_live_audio_end_ms(10000, true, 900) == 9550);
+    assert(initial_live_audio_end_ms(10000, true, 300) == 9700);
+    assert(initial_live_audio_end_ms(10000, true, -100) == 10000);
+
+    // During a wake chime (not a TTS/media reply), playback_active stays false so
+    // the opening syllables of a continuous command ("включи...") pass cleanly even
+    // when free_barge_in=false and advance voice activity immediately.
+    BargeInGate chime_gate;
+    assert(chime_gate.feed(140.0f, 50.0f, false, true, true, false) == BargeInGate::Result::Pass);
+    assert(should_update_live_voice_ms(140.0f, 50.0f, false) == true);
+
     return 0;
 }

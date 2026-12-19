@@ -46,6 +46,15 @@ inline bool is_playback_or_reply_guard_active(bool playback_or_tail_active, bool
     return playback_or_tail_active || reply_active;
 }
 
+// Initial activity baseline when opening a Live session. Bounding the wake-word
+// lookback window prevents a larger pre-roll ring (e.g. 900 ms covering the tail
+// of the wake word itself) from letting wake-word speech trigger an immediate
+// audioStreamEnd before the user starts speaking their follow-up command.
+inline int64_t initial_live_audio_end_ms(int64_t now_ms, bool is_wake_word, int pre_roll_ms) {
+    if (!is_wake_word) return now_ms;
+    return now_ms - std::min(std::max(0, pre_roll_ms), 450);
+}
+
 // Health & automatic Sherpa KWS fallback tracker for the chroot stock spotter.
 struct StockSpotterHealth {
     static constexpr int64_t kFailoverDelayMs = 5000;
