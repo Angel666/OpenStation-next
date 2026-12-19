@@ -877,4 +877,26 @@ inline int effective_sleep_clock_backlight(int normal_bl, int max_bl, bool auto_
     return std::clamp(normal_bl, min_bl, night_cap);
 }
 
+// Parses an indicator kind ("bpla", "rocket", "wind", "sea_storm", or "ring:<kind>" for
+// LED-ring-only alerts that leave the 25x16 front screen free between repeats).
+inline bool parse_led_indicator_kind(const std::string& kind,
+                                     std::string& out_base_kind,
+                                     bool& out_ring_only) {
+    out_ring_only = false;
+    if (kind.empty()) {
+        out_base_kind.clear();
+        return true;
+    }
+    std::string base = kind;
+    if (kind.rfind("ring:", 0) == 0) {
+        out_ring_only = true;
+        base = kind.substr(5);
+    }
+    if (base == "bpla" || base == "rocket" || base == "wind" || base == "sea_storm") {
+        out_base_kind = std::move(base);
+        return true;
+    }
+    return false;
+}
+
 } // namespace openstation

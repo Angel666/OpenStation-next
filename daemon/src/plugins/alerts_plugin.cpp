@@ -94,6 +94,7 @@ json::Value AlertsPlugin::manifest_json() const {
     schema.push(opt("led", "LED-анимации и индикация", "bool", Value::make_bool(true)));
     schema.push(opt("announce_clear", "Озвучивать отбой", "bool", Value::make_bool(true)));
     schema.push(opt("repeatMin", "Повтор, мин", "number", Value::make_int(5)));
+    schema.push(opt("repeatCount", "Повторы (другой город), раз", "number", Value::make_int(3)));
     schema.push(opt("windThresholdMs", "Порог ветра, м/с", "number", Value::make_int(14)));
     schema.push(opt("waveThresholdM", "Порог волны, м", "number", Value::make_num(1.5)));
     schema.push(opt("radiusKm", "Радиус поиска, км", "number", Value::make_int(55)));
@@ -201,6 +202,7 @@ void AlertsPlugin::worker_loop() {
             last_poll_ms_.store(now);
             poll_once();
         }
+        maybe_clear_finished_ring(now_s());
         for (int i = 0; i < 10 && !stop_.load(); ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -240,9 +242,10 @@ void AlertsPlugin::poll_once() {
         s = s_;
     }
 
+    const json::Value loc = host_.location ? host_.location() : json::Value::make_obj();
+
     // Auto-locate once when no city is configured.
-    if (s.city.empty() && host_.location) {
-        const json::Value loc = host_.location();
+    if (s.city.empty() && loc.is_obj()) {
         std::string city;
         std::string region;
         double lat = 0.0, lon = 0.0;
@@ -266,6 +269,7 @@ void AlertsPlugin::poll_once() {
             s = s_;
         }
     }
+    const std::string weather_city = alerts::resolve_weather_city(loc, s.city);
 
     bool geocode_due = false;
     {
@@ -302,7 +306,7 @@ void AlertsPlugin::poll_once() {
     std::string radar_status;
     const bool radar_ok = fetch_json(kRadarUrl, radar_state, radar_status);
     if (radar_ok) {
-        radar_eval = alerts::evaluate_radar(radar_state, s);
+        radar_eval = alerts::evaluate_radar(radar_state, s, weather_city);
         // Take coordinates from the matched city when geocoding was not possible.
         if ((s.lat == 0.0 || s.lon == 0.0) && !s.city.empty()) {
             if (const auto* cities = radar_state.get("cities"); cities && cities->is_arr()) {
@@ -424,44 +428,81 @@ void AlertsPlugin::poll_once() {
 void AlertsPlugin::apply_alarm(const std::string& kind, const std::string& place, const std::string& detail,
                                bool force, const std::string& source) {
     const int64_t now = now_s();
+    const json::Value loc = host_.location ? host_.location() : json::Value::make_obj();
     alerts::Settings s;
-    std::string prev;
-    std::string acked;
-    int64_t last = 0;
+    bool city_matches = false;
+    bool should_fire = true;
+    std::string sync_indicator;
+    bool need_sync_indicator = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         s = s_;
-        prev = active_kind_;
-        acked = acked_kind_;
-        last = last_announce_s_;
-    }
-    if (!force && !alerts::should_alert(prev, kind, acked, last, now, s.repeat_min)) {
-        std::lock_guard<std::mutex> lk(mu_);
-        active_detail_ = detail;
-        if (kind == active_kind_) {
+        const std::string weather_city = alerts::resolve_weather_city(loc, s_.city);
+        city_matches = alerts::same_place(place, weather_city);
+        should_fire = force || alerts::should_alert_policy(active_kind_, kind, acked_kind_, active_city_matches_,
+                                                            city_matches, announce_count_, s_.repeat_count,
+                                                            last_announce_s_, now, s_.repeat_min);
+        if (!should_fire) {
+            active_detail_ = detail;
+            if (kind == active_kind_) {
+                active_source_ = source;
+                clean_polls_ = 0;
+                active_place_ = place;
+                if (active_city_matches_ != city_matches) {
+                    active_city_matches_ = city_matches;
+                    if (s_.led && acked_kind_ != active_kind_ && !ring_auto_cleared_) {
+                        sync_indicator = city_matches ? kind : ("ring:" + kind);
+                        need_sync_indicator = true;
+                    }
+                }
+            }
+        } else {
+            const bool reset_cycle = (kind != active_kind_) || (!active_city_matches_ && city_matches) ||
+                                     (force && !alerts::same_place(place, active_place_));
+            if (reset_cycle) {
+                acked_kind_.clear();
+                announce_count_ = 0;
+            }
+            ++announce_count_;
+            active_kind_ = kind;
             active_source_ = source;
             clean_polls_ = 0;
+            active_place_ = place;
+            active_detail_ = detail;
+            active_city_matches_ = city_matches;
+            ring_auto_cleared_ = false;
+            last_announce_s_ = now;
+            last_event_ = alerts::announcement_text(kind, place);
         }
+    }
+    if (!should_fire) {
+        if (need_sync_indicator && host_.led_indicator) host_.led_indicator(sync_indicator);
         return;
     }
-    {
-        std::lock_guard<std::mutex> lk(mu_);
-        if (kind != active_kind_) acked_kind_.clear();
-        active_kind_ = kind;
-        active_source_ = source;
-        clean_polls_ = 0;
-        active_place_ = place;
-        active_detail_ = detail;
-        last_announce_s_ = now;
-        last_event_ = alerts::announcement_text(kind, place);
-    }
-    LOGI("Alerts", "ALARM %s (%s) %s", kind.c_str(), place.c_str(), detail.c_str());
+    LOGI("Alerts", "ALARM %s (%s, match=%d) %s", kind.c_str(), place.c_str(), city_matches ? 1 : 0, detail.c_str());
     if (s.chime && host_.play_chime) host_.play_chime();
     if (s.led) {
         if (host_.led_animation) host_.led_animation(kind, 8000);
-        if (host_.led_indicator) host_.led_indicator(kind);
+        if (host_.led_indicator) host_.led_indicator(city_matches ? kind : ("ring:" + kind));
     }
     if (s.voice && host_.announce) host_.announce(alerts::announcement_text(kind, place), "alert");
+}
+
+void AlertsPlugin::maybe_clear_finished_ring(int64_t now_sec_val) {
+    bool clear_led = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!active_kind_.empty() && !active_city_matches_ && s_.repeat_count > 0 &&
+            announce_count_ >= s_.repeat_count && !ring_auto_cleared_ && acked_kind_ != active_kind_ &&
+            last_announce_s_ > 0 && (now_sec_val - last_announce_s_) >= 15) {
+            ring_auto_cleared_ = true;
+            clear_led = s_.led;
+        }
+    }
+    if (clear_led && host_.led_indicator) {
+        host_.led_indicator("");
+        LOGI("Alerts", "Remote-city repeat limit reached; LED ring indicator cleared");
+    }
 }
 
 void AlertsPlugin::clear_alarm(bool announce, const std::string& reason) {
@@ -477,6 +518,9 @@ void AlertsPlugin::clear_alarm(bool announce, const std::string& reason) {
         acked_kind_.clear();
         active_source_.clear();
         clean_polls_ = 0;
+        announce_count_ = 0;
+        active_city_matches_ = false;
+        ring_auto_cleared_ = false;
         last_announce_s_ = 0;
         last_event_ = "Отбой: " + reason;
     }
@@ -520,6 +564,9 @@ json::Value AlertsPlugin::alarm_json_locked() const {
                                  : (active_kind_ == "sea_storm") ? "ШТОРМ НА МОРЕ"
                                                                : "");
     a["lastAnnounceSec"] = Value::make_int(last_announce_s_ > 0 ? (now - last_announce_s_) : 0);
+    a["announceCount"] = Value::make_int(announce_count_);
+    a["repeatCount"] = Value::make_int(s_.repeat_count);
+    a["cityMatches"] = Value::make_bool(active_city_matches_);
     return a;
 }
 
@@ -565,6 +612,10 @@ bool AlertsPlugin::on_set_enabled(bool enabled, std::string& out_error) {
         acked_kind_.clear();
         active_source_.clear();
         clean_polls_ = 0;
+        announce_count_ = 0;
+        active_city_matches_ = false;
+        ring_auto_cleared_ = false;
+        last_announce_s_ = 0;
     }
     LOGI("Alerts", "Monitoring disabled; LED indicator cleared");
     out_error.clear();
@@ -696,7 +747,7 @@ json::Value AlertsPlugin::on_tool(const std::string& tool_name, const json::Valu
 }
 
 void AlertsPlugin::on_tick(int64_t now_ms_value) {
-    (void)now_ms_value; // polling lives on the plugin's own thread
+    maybe_clear_finished_ring(now_ms_value > 0 ? (now_ms_value / 1000) : now_s());
 }
 
 HttpResponse AlertsPlugin::webhook(const HttpRequest& req) {

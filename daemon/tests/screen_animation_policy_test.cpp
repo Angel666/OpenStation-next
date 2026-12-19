@@ -272,5 +272,20 @@ int main() {
         assert(!hrs && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 0);
     }
 
+    // 11. Ring-only vs full LED indicator parsing
+    {
+        std::string base;
+        bool ring_only = true;
+        assert(parse_led_indicator_kind("", base, ring_only) && base.empty() && !ring_only);
+        assert(parse_led_indicator_kind("bpla", base, ring_only) && base == "bpla" && !ring_only);
+        assert(parse_led_indicator_kind("ring:bpla", base, ring_only) && base == "bpla" && ring_only);
+        assert(parse_led_indicator_kind("ring:rocket", base, ring_only) && base == "rocket" && ring_only);
+        assert(parse_led_indicator_kind("ring:wind", base, ring_only) && base == "wind" && ring_only);
+        assert(parse_led_indicator_kind("ring:sea_storm", base, ring_only) && base == "sea_storm" && ring_only);
+        assert(!parse_led_indicator_kind("ring:", base, ring_only));
+        assert(!parse_led_indicator_kind("ring:unknown", base, ring_only));
+        assert(!parse_led_indicator_kind("unknown", base, ring_only));
+    }
+
     return 0;
 }

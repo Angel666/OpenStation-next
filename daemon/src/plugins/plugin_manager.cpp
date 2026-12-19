@@ -1883,7 +1883,10 @@ PluginHost PluginManager::make_host(const std::string& plugin_id) {
     };
     h.led_indicator = [this, plugin_id](const std::string& kind) -> bool {
         if (!has_permission(plugin_id, plugin_perm::kLedIndicator)) return false;
-        static const char* const kKinds[] = {"", "bpla", "rocket", "wind", "sea_storm"};
+        static const char* const kKinds[] = {
+            "", "bpla", "rocket", "wind", "sea_storm",
+            "ring:bpla", "ring:rocket", "ring:wind", "ring:sea_storm"
+        };
         bool ok = false;
         for (const auto* k : kKinds) {
             if (kind == k) ok = true;

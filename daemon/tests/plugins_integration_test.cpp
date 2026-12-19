@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -89,7 +90,12 @@ int main() {
         last_face_style = style;
         return true;
     };
-    cb.location = []() { return json::Value::make_obj(); };
+    std::string weather_city;
+    cb.location = [&]() {
+        json::Value loc = json::Value::make_obj();
+        if (!weather_city.empty()) loc["city"] = json::Value::make_str(weather_city);
+        return loc;
+    };
 
     PluginManager pm;
     auto personas = std::make_shared<LivePersonasPlugin>();
@@ -276,6 +282,50 @@ int main() {
 
     res = pm.run_action("alerts", "reset", json::Value::make_obj());
     assert(res["ok"].as_bool(false));
+
+    // Non-matching weather city uses ring-only indicator ("ring:<kind>"), caps repeats via
+    // repeatCount, and clears the ring indicator cleanly once the final repeat finishes.
+    weather_city = "Брасово";
+    json::Value rc = json::Value::make_obj();
+    rc["repeatCount"] = json::Value::make_int(2);
+    assert(pm.update_settings("alerts", rc, err));
+
+    last_indicator.clear();
+    last_led_scene.clear();
+    req.body = R"({"type":"bpla","text":"Белая Березка","place":"Белая Берёзка","token":"hook-secret-1"})";
+    assert(pm.handle_http(req, resp));
+    assert(resp.status == 200);
+    assert(last_indicator == "ring:bpla");
+    assert(last_led_scene == "bpla");
+    {
+        auto al = pm.get_plugin_json("alerts")["runtime"]["alarm"];
+        assert(al["cityMatches"].as_bool(true) == false);
+        assert(al["announceCount"].as_int() == 1);
+        assert(al["repeatCount"].as_int() == 2);
+    }
+
+    // Even after 20s, ring stays active between rep 1 and rep 2 (announceCount 1 < repeatCount 2).
+    const int64_t future_ms = (static_cast<int64_t>(std::time(nullptr)) + 25) * 1000;
+    pm.tick_natives(future_ms);
+    assert(last_indicator == "ring:bpla");
+
+    // 2nd repeat reaches repeatCount == 2; after the announcement window finishes, ring auto-clears.
+    assert(pm.handle_http(req, resp));
+    assert(resp.status == 200);
+    assert(pm.get_plugin_json("alerts")["runtime"]["alarm"]["announceCount"].as_int() == 2);
+    assert(last_indicator == "ring:bpla");
+    pm.tick_natives(future_ms + 25000);
+    assert(last_indicator.empty());
+
+    // When threat matches the weather city, full screen+ring indicator ("bpla") is used.
+    req.body = R"({"type":"bpla","text":"Брасово","place":"Брасово","token":"hook-secret-1"})";
+    assert(pm.handle_http(req, resp));
+    assert(resp.status == 200);
+    assert(last_indicator == "bpla");
+    assert(pm.get_plugin_json("alerts")["runtime"]["alarm"]["cityMatches"].as_bool(false) == true);
+    res = pm.run_action("alerts", "reset", json::Value::make_obj());
+    assert(res["ok"].as_bool(false));
+    weather_city.clear();
 
     // Secret must not leak through GET /api/plugins.
     json::Value sec = json::Value::make_obj();

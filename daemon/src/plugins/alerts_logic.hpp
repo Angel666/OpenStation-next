@@ -27,6 +27,7 @@ struct Settings {
     bool led = true;
     bool announce_clear = true;
     int repeat_min = 5;
+    int repeat_count = 3; // 1..20 (used when alarm place does not match weather city)
     int wind_threshold_ms = 14;
     double wave_threshold_m = 1.5;
     std::string scope = "city"; // city|region
@@ -72,6 +73,7 @@ inline Settings settings_from_json(const json::Value& o, const Settings& def = S
     s.led = b("led", s.led);
     s.announce_clear = b("announce_clear", s.announce_clear);
     s.repeat_min = std::clamp(i("repeatMin", s.repeat_min), 1, 60);
+    s.repeat_count = std::clamp(i("repeatCount", s.repeat_count), 1, 20);
     s.wind_threshold_ms = std::clamp(i("windThresholdMs", s.wind_threshold_ms), 3, 60);
     s.wave_threshold_m = std::clamp(d("waveThresholdM", s.wave_threshold_m), 0.2, 15.0);
     const std::string scope = str("scope", s.scope);
@@ -101,6 +103,7 @@ inline json::Value settings_to_json(const Settings& s) {
     o["led"] = Value::make_bool(s.led);
     o["announce_clear"] = Value::make_bool(s.announce_clear);
     o["repeatMin"] = Value::make_int(s.repeat_min);
+    o["repeatCount"] = Value::make_int(s.repeat_count);
     o["windThresholdMs"] = Value::make_int(s.wind_threshold_ms);
     o["waveThresholdM"] = Value::make_num(s.wave_threshold_m);
     o["scope"] = Value::make_str(s.scope);
@@ -229,13 +232,25 @@ inline bool place_matches(const std::string& haystack, const std::string& needle
     return false;
 }
 
-inline Eval evaluate_radar(const json::Value& state, const Settings& s) {
+inline std::string resolve_weather_city(const json::Value& loc, const std::string& fallback_city) {
+    if (loc.is_obj()) {
+        if (const auto* v = loc.get("city"); v && v->is_str() && !v->as_str().empty()) {
+            return v->as_str();
+        }
+        if (const auto* v = loc.get("resolvedCity"); v && v->is_str() && !v->as_str().empty()) {
+            return v->as_str();
+        }
+    }
+    return fallback_city;
+}
+
+inline Eval evaluate_radar(const json::Value& state, const Settings& s, const std::string& preferred_city = "") {
     Eval best;
     if (!state.is_obj()) return best;
     // Never alert nationwide: require an explicit city or region.
     if (s.scope == "region" && s.region.empty()) return best;
     if (s.scope != "region" && s.city.empty()) return best;
-    const std::string place = (s.scope == "region" && !s.region.empty()) ? s.region : s.city;
+    const std::string& pref_city = !preferred_city.empty() ? preferred_city : s.city;
 
     if (s.scope == "region" && !s.region.empty()) {
         if (const auto* regions = state.get("regions"); regions && regions->is_obj()) {
@@ -245,14 +260,19 @@ inline Eval evaluate_radar(const json::Value& state, const Settings& s) {
                 if (e.priority > best.priority) best = e;
             }
         }
-        // Fall back to aggregating city flags for the region.
-        if (best.priority == 0) {
-            if (const auto* cities = state.get("cities"); cities && cities->is_arr()) {
-                for (const auto& c : cities->arr_val) {
-                    const auto* region = c.get("region");
-                    if (!region || !region->is_str() || !place_matches(region->as_str(), s.region)) continue;
-                    Eval e = eval_flags(c, c.get("name") ? c.get("name")->as_str() : s.region, s);
-                    if (e.priority > best.priority) best = e;
+        // Check cities in the region: always prefer an active alarm in our own city if one exists
+        // at equal or higher priority, and fall back to aggregating city flags when regions are clean.
+        if (const auto* cities = state.get("cities"); cities && cities->is_arr()) {
+            for (const auto& c : cities->arr_val) {
+                const auto* region = c.get("region");
+                if (!region || !region->is_str() || !place_matches(region->as_str(), s.region)) continue;
+                Eval e = eval_flags(c, c.get("name") ? c.get("name")->as_str() : s.region, s);
+                if (e.priority == 0) continue;
+                if (e.priority > best.priority) {
+                    best = e;
+                } else if (e.priority == best.priority && !pref_city.empty() &&
+                           same_place(e.place, pref_city) && !same_place(best.place, pref_city)) {
+                    best = e;
                 }
             }
         }
@@ -369,17 +389,34 @@ inline std::string announcement_text(const std::string& kind, const std::string&
     return "";
 }
 
-// Returns true when a new announcement should be spoken.
-inline bool should_alert(const std::string& prev_kind, const std::string& new_kind, const std::string& acked_kind,
-                         int64_t last_announce_s, int64_t now_s, int repeat_min) {
+// Extended announcement policy: when the alarm place does not match the weather city,
+// cap repetitions at `repeat_count` (unless the threat escalates or reaches our city).
+inline bool should_alert_policy(const std::string& prev_kind,
+                                const std::string& new_kind,
+                                const std::string& acked_kind,
+                                bool prev_city_matches,
+                                bool new_city_matches,
+                                int announce_count,
+                                int repeat_count,
+                                int64_t last_announce_s,
+                                int64_t now_s,
+                                int repeat_min) {
     if (new_kind.empty()) return false;
     const int np = priority_of(new_kind);
     const int pp = priority_of(prev_kind);
     if (np > pp) return true;                 // escalation
     if (new_kind != prev_kind) return true;   // type change at same/lower priority
+    if (!prev_city_matches && new_city_matches) return true; // threat reached our city
     if (acked_kind == new_kind) return false; // user acknowledged this exact alarm
+    if (!new_city_matches && repeat_count > 0 && announce_count >= repeat_count) return false;
     if (last_announce_s <= 0) return true;
     return (now_s - last_announce_s) >= static_cast<int64_t>(repeat_min) * 60;
+}
+
+// Returns true when a new announcement should be spoken.
+inline bool should_alert(const std::string& prev_kind, const std::string& new_kind, const std::string& acked_kind,
+                         int64_t last_announce_s, int64_t now_s, int repeat_min) {
+    return should_alert_policy(prev_kind, new_kind, acked_kind, true, true, 0, 0, last_announce_s, now_s, repeat_min);
 }
 
 // "Отбой" must be in the same RSS item as the place: a feed with an all-clear for one town

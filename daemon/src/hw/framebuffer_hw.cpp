@@ -622,7 +622,9 @@ bool is_known_led_scene(const std::string& kind) {
     return kind.rfind("face_", 0) == 0 && is_known_face_style(kind.substr(5));
 }
 bool is_known_led_indicator(const std::string& kind) {
-    return kind.empty() || kind == "bpla" || kind == "rocket" || kind == "wind" || kind == "sea_storm";
+    std::string base;
+    bool ring_only = false;
+    return parse_led_indicator_kind(kind, base, ring_only);
 }
 } // namespace
 
@@ -928,7 +930,10 @@ void FramebufferHw::render_ring(double t_sec, const LedRingConfig& cfg) {
     bool led_ind_active = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        led_ind_kind = led_indicator_kind_;
+        bool ring_only = false;
+        if (!parse_led_indicator_kind(led_indicator_kind_, led_ind_kind, ring_only)) {
+            led_ind_kind.clear();
+        }
         led_ind_active = !led_ind_kind.empty();
         vstate = voice_state_;
         muted = mic_muted_;
@@ -1349,10 +1354,13 @@ void FramebufferHw::render_screen(double t_sec, const LedScreenConfig& cfg) {
             scr_override_speed = scr_override_speed_;
             scr_override_elapsed = std::chrono::duration<double>(now - scr_override_start_).count();
         }
-        // Persistent alert indicator wins over transient scenes; a scene alone is transient.
-        if (!led_indicator_kind_.empty()) {
+        // Persistent alert indicator wins over transient scenes unless ring-only; a scene alone is transient.
+        std::string ind_base;
+        bool ind_ring_only = false;
+        if (parse_led_indicator_kind(led_indicator_kind_, ind_base, ind_ring_only) &&
+            !ind_base.empty() && !ind_ring_only) {
             led_alert_active = true;
-            led_alert_kind = led_indicator_kind_;
+            led_alert_kind = ind_base;
         } else if (!led_scene_kind_.empty() && now < led_scene_until_ &&
                    !(led_scene_kind_.rfind("face_", 0) == 0 && voice_state_ != VoiceVisualState::Idle)) {
             led_alert_active = true;

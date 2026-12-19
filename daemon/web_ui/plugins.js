@@ -974,7 +974,7 @@
       </div>
       <div class="alerts-status ${alarm.active ? "alarm" : "ok"}">
         <div class="alerts-status-title">${alarm.active ? esc(alarm.title || "ТРЕВОГА") : "Спокойно"}</div>
-        <div class="alerts-status-sub">${alarm.active ? esc(alarm.detail || alarm.place || "") : "Активных угроз нет"}</div>
+        <div class="alerts-status-sub">${alarm.active ? esc((alarm.detail || alarm.place || "") + (alarm.cityMatches === false && alarm.repeatCount > 0 ? ` · другой город (${alarm.announceCount || 0}/${alarm.repeatCount})` : "")) : "Активных угроз нет"}</div>
         <div class="alerts-status-meta">
           <span>радар: ${esc(rt.radarStatus || "—")}</span>
           <span>погода: ${esc(rt.weatherStatus || "—")}</span>
@@ -1008,6 +1008,7 @@
           ${num("windThresholdMs", "Порог ветра, м/с", 3, 60, 1)}
           ${num("waveThresholdM", "Порог волны, м", 0.2, 15, 0.1)}
           ${num("repeatMin", "Повтор оповещения, мин", 1, 60, 1)}
+          ${num("repeatCount", "Повторы (другой город), раз", 1, 20, 1)}
           ${num("radiusKm", "Радиус поиска города, км", 5, 500, 5)}
           ${text("mchsRssUrl", "RSS МЧС (необязательно)", "https://.../rss")}
           <div class="form-row"><label>Токен webhook</label>

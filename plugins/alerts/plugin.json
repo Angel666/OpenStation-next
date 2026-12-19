@@ -35,6 +35,7 @@
     { "key": "led", "label": "LED-анимации и индикация", "type": "bool", "default": true },
     { "key": "announce_clear", "label": "Озвучивать отбой", "type": "bool", "default": true },
     { "key": "repeatMin", "label": "Повтор, мин", "type": "number", "default": 5 },
+    { "key": "repeatCount", "label": "Повторы (другой город), раз", "type": "number", "default": 3 },
     { "key": "windThresholdMs", "label": "Порог ветра, м/с", "type": "number", "default": 14 },
     { "key": "waveThresholdM", "label": "Порог волны, м", "type": "number", "default": 1.5 },
     { "key": "radiusKm", "label": "Радиус поиска, км", "type": "number", "default": 55 },

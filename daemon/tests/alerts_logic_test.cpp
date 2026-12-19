@@ -184,6 +184,43 @@ int main() {
     assert(should_alert("bpla", "rocket", "", 1000, 1000 + 10, 5)); // escalation
     assert(!should_alert("bpla", "", "", 1000, 2000, 5)); // clear is handled separately
 
+    // --- Repeat count setting & remote-city policy ---
+    {
+        json::Value rraw = parse(R"JSON({"repeatCount": 99})JSON");
+        assert(settings_from_json(rraw).repeat_count == 20);
+        json::Value rlow = parse(R"JSON({"repeatCount": 0})JSON");
+        assert(settings_from_json(rlow).repeat_count == 1);
+        assert(def.repeat_count == 3);
+        assert(settings_to_json(def).get("repeatCount")->as_int() == 3);
+
+        json::Value loc = parse(R"JSON({"city": "Брасово", "resolvedCity": "Брянск"})JSON");
+        assert(resolve_weather_city(loc, "Воронеж") == "Брасово");
+        json::Value loc_auto = parse(R"JSON({"city": "", "resolvedCity": "Брянск"})JSON");
+        assert(resolve_weather_city(loc_auto, "Воронеж") == "Брянск");
+        assert(resolve_weather_city(json::Value::make_obj(), "Воронеж") == "Воронеж");
+
+        // Region scope prefers our own city on equal priority tie.
+        json::Value tie = parse(R"JSON({
+          "cities": [
+            {"name": "Белая Берёзка", "region": "Брянская область", "bpla": true},
+            {"name": "Брасово", "region": "Брянская область", "bpla": true}
+          ]
+        })JSON");
+        Settings reg = def;
+        reg.scope = "region";
+        reg.region = "Брянская область";
+        reg.city = "Брасово";
+        assert(evaluate_radar(tie, reg, "Брасово").place == "Брасово");
+
+        // Non-matching city allows repeats up to repeat_count, then stops; escalation or
+        // reaching our city re-enables immediately.
+        assert(should_alert_policy("bpla", "bpla", "", false, false, 1, 3, 1000, 1400, 5));
+        assert(should_alert_policy("bpla", "bpla", "", false, false, 2, 3, 1000, 1400, 5));
+        assert(!should_alert_policy("bpla", "bpla", "", false, false, 3, 3, 1000, 1400, 5));
+        assert(should_alert_policy("bpla", "rocket", "", false, false, 3, 3, 1000, 1010, 5));
+        assert(should_alert_policy("bpla", "bpla", "", false, true, 3, 3, 1000, 1010, 5));
+    }
+
     // --- Announcement texts are strict and localized ---
     assert(announcement_text("bpla", "Воронеж").find("Воронеж") != std::string::npos);
     assert(announcement_text("rocket", "Воронеж").find("укрытие") != std::string::npos);
