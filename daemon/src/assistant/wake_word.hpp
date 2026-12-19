@@ -18,8 +18,8 @@ struct WakeWordSettings {
     bool enabled = true;
     bool kws_enabled = true;
     std::string keywords = "\xE2\x96\x81\xD0\xB0 \xD0\xBB\xD0\xB8 \xD1\x81\xD0\xB0 @\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0";
-    float threshold = 0.20f;
-    float score = 1.5f;
+    float threshold = 0.30f;
+    float score = 1.2f;
     int num_threads = 1;
     int mic_sensitivity = 85;
     bool quick_commands = false;

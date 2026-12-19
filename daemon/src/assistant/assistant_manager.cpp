@@ -2262,7 +2262,8 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                 if (!local_asr_.is_ready()) {
                     answer="Локальное распознавание ещё не готово. Проверьте модель речи.";
                 } else {
-                    text=capture_local(src, name, pending_wake_chime, wake_trigger_ms);
+                    const std::string raw_text=capture_local(src, name, pending_wake_chime, wake_trigger_ms);
+                    text=raw_text;
                     if (src == TriggerSource::WakeWord && !text.empty()) {
                         const auto lower_cap = utf8_to_lower_ru(text);
                         const auto cmd_lower = strip_wake_prefix(lower_cap, name, true);
@@ -2275,6 +2276,15 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                             text = std::string(cmd_lower);
                         }
                     }
+                    {
+                        std::string raw_log = raw_text;
+                        std::string cmd_log = text;
+                        utf8_truncate(raw_log, 180);
+                        utf8_truncate(cmd_log, 180);
+                        LOGI("Assistant", "LocalASR (src=%s, raw='%s', cmd='%s')",
+                             src == TriggerSource::WakeWord ? "wake" : (src == TriggerSource::Remote ? "remote" : "manual"),
+                             raw_log.c_str(), cmd_log.c_str());
+                    }
                     if (text.empty()) answer="Не расслышала команду.";
                 }
                 if (session_abort_ || !running_ || mic_muted_) return true;
@@ -2282,6 +2292,10 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     append_history("user",text);
                     emit_event("message","user",text);
                 }
+            } else if (!text.empty()) {
+                std::string text_log = text;
+                utf8_truncate(text_log, 180);
+                LOGI("Assistant", "User text prompt: '%s'", text_log.c_str());
             }
             if (answer.empty()) {
                 set_state(AssistantState::Thinking);
@@ -2305,6 +2319,11 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                 } else if (answer.empty() && gemini) {
                     // Only the finalized text goes into this one-shot Gemini session.
                     route("gemini_text");
+                    {
+                        std::string fwd_log = text;
+                        utf8_truncate(fwd_log, 180);
+                        LOGI("Assistant", "Routing local phrase to Gemini Live: '%s'", fwd_log.c_str());
+                    }
                     { std::lock_guard<std::mutex> lk(tx_mu_);
                       tx_pcm_.clear(); tx_texts_.clear(); tx_texts_.push_back(text); }
                     src=TriggerSource::Text;
@@ -2320,6 +2339,11 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
         }
         if (!running_ || session_abort_) return true;
         if (!service) {
+            {
+                std::string ans_log = answer;
+                utf8_truncate(ans_log, 180);
+                LOGI("Assistant", "Local reply (%s): '%s'", cfg.local_reply_voice.c_str(), ans_log.c_str());
+            }
             { std::lock_guard<std::mutex> lk(hist_mu_); last_model_text_=answer; }
             append_history("model",answer);
             emit_event("message","model",answer);
@@ -2533,6 +2557,11 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
             live_user_text_.clear();
         }
         if (!u.empty()) {
+            {
+                std::string u_log = u;
+                utf8_truncate(u_log, 220);
+                LOGI("Assistant", "User (live): '%s'", u_log.c_str());
+            }
             append_history("user", u);
             emit_event("message", "user", u);
             if (cb_.on_final_user_text) cb_.on_final_user_text(u);
@@ -2573,6 +2602,13 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
             live_model_text_.clear();
         }
         if (!m.empty()) {
+            {
+                std::string m_log = m;
+                utf8_truncate(m_log, 220);
+                LOGI("Assistant", "Model%s: '%s'",
+                     (announcement || style != SessionStyle::Normal) ? " [service]" : "",
+                     m_log.c_str());
+            }
             append_history("model", m);
             emit_event("message", "model", m);
         }

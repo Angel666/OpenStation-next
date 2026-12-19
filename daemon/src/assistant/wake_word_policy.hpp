@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 
 namespace openstation {
 
@@ -113,6 +114,58 @@ inline size_t wake_vad_reset_windows(bool quick_commands, size_t window_samples)
     const double samples = wake_vad_buffer_seconds(quick_commands) * 16000.0 * 0.7;
     const size_t win = window_samples == 0 ? 1 : window_samples;
     return static_cast<size_t>(samples) / win;
+}
+
+// Computes runtime sherpa-onnx keywords_threshold from configured threshold and mic sensitivity.
+// At normal/high mic sensitivity (>=75%), preserves the configured threshold directly without
+// weakening it; at lower sensitivity, increases threshold modestly (up to +15%) to stay selective.
+inline float effective_kws_threshold(float configured_threshold, int mic_sensitivity) {
+    const float base = std::isfinite(configured_threshold) ? configured_threshold : 0.30f;
+    const float sens = static_cast<float>(std::clamp(mic_sensitivity, 10, 100));
+    const float scale = (sens >= 75.0f) ? 1.0f : (1.0f + ((75.0f - sens) / 65.0f) * 0.15f);
+    return std::clamp(base * scale, 0.14f, 0.70f);
+}
+
+// Validates BPE token timestamps from SherpaOnnxKeywordResult so fragmented syllables
+// stitched across unrelated speech pauses or sub-frame glitches are rejected.
+inline bool validate_kws_token_timing(const float* timestamps, int32_t count,
+                                      bool strict_reply_mode,
+                                      float& out_span_sec, float& out_max_gap_sec) {
+    out_span_sec = 0.0f;
+    out_max_gap_sec = 0.0f;
+    if (!timestamps || count < 2) {
+        return true;
+    }
+    for (int32_t i = 0; i < count; ++i) {
+        if (!std::isfinite(timestamps[i])) {
+            return false;
+        }
+    }
+    float max_gap = 0.0f;
+    for (int32_t i = 1; i < count; ++i) {
+        const float gap = timestamps[i] - timestamps[i - 1];
+        if (gap < -0.05f) {
+            return false;
+        }
+        if (gap > max_gap) {
+            max_gap = gap;
+        }
+    }
+    const float span = std::max(0.0f, timestamps[count - 1] - timestamps[0]);
+    out_span_sec = span;
+    out_max_gap_sec = max_gap;
+
+    const float min_span = (count >= 3)
+        ? (strict_reply_mode ? 0.12f : 0.08f)
+        : (strict_reply_mode ? 0.05f : 0.03f);
+    const float max_span = (count >= 3)
+        ? (strict_reply_mode ? 0.95f : 1.25f)
+        : (strict_reply_mode ? 0.70f : 0.95f);
+    const float max_allowed_gap = (count >= 3)
+        ? (strict_reply_mode ? 0.45f : 0.60f)
+        : max_span;
+
+    return span >= min_span && span <= max_span && max_gap <= max_allowed_gap;
 }
 
 } // namespace openstation

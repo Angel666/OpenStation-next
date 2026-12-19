@@ -24,6 +24,8 @@ int main() {
     assert(defaults.network.wifi_adb_enabled == true);
     assert(defaults.assistant.gemini_model == "gemini-3.8-live");
     assert(defaults.assistant.wake_phrase == "alisa");
+    assert(defaults.assistant.kws_threshold > 0.29f && defaults.assistant.kws_threshold < 0.31f);
+    assert(defaults.assistant.kws_score > 1.19f && defaults.assistant.kws_score < 1.21f);
     assert(defaults.led_screen.visualizer_style == "pulse_bars");
 
     {

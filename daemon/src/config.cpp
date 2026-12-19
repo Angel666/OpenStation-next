@@ -333,9 +333,9 @@ void DaemonConfig::sanitize_and_validate() {
     if (assistant.kws_keywords.empty() || assistant.kws_keywords.size() > 2048) {
         assistant.kws_keywords = "\xE2\x96\x81\xD0\xB0 \xD0\xBB\xD0\xB8 \xD1\x81\xD0\xB0 @\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0";
     }
-    if (!std::isfinite(assistant.kws_threshold)) assistant.kws_threshold = 0.20f;
+    if (!std::isfinite(assistant.kws_threshold)) assistant.kws_threshold = 0.30f;
     assistant.kws_threshold = std::clamp(assistant.kws_threshold, 0.01f, 0.99f);
-    if (!std::isfinite(assistant.kws_score)) assistant.kws_score = 1.5f;
+    if (!std::isfinite(assistant.kws_score)) assistant.kws_score = 1.2f;
     assistant.kws_score = std::clamp(assistant.kws_score, 0.1f, 10.0f);
     assistant.kws_threads = std::clamp(assistant.kws_threads, 1, 4);
     assistant.pre_roll_ms = std::clamp(assistant.pre_roll_ms, 0, 2000);

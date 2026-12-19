@@ -150,8 +150,8 @@ struct AssistantConfig {
         "show_screen_banner, manage_timer, tv_hdmi_cec, remote_control, type_text, music_control, manage_apps и mqtt_publish для полного управления колонкой и Android TV.";
     bool wake_word_enabled = true;
     std::string kws_keywords = "\xE2\x96\x81\xD0\xB0 \xD0\xBB\xD0\xB8 \xD1\x81\xD0\xB0 @\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0";
-    float kws_threshold = 0.20f;
-    float kws_score = 1.5f;
+    float kws_threshold = 0.30f;
+    float kws_score = 1.2f;
     int kws_threads = 1;
     bool chime_enabled = true;
     bool google_search = false;

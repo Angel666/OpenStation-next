@@ -288,5 +288,6 @@ test("weather settings map to location section and include provider and refresh 
   assert.equal(scope.sectionForControlId("locCity"), "location");
   assert.equal(scope.sectionForControlId("locWeatherProvider"), "location");
   assert.equal(scope.sectionForControlId("locWeatherRefreshMin"), "location");
+  assert.equal(scope.sectionForControlId("astKwsThreshold"), "assistant");
 });
 

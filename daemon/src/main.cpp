@@ -98,6 +98,7 @@ constexpr const char* kSmartProxyMigratedPath = "/data/local/openstation/.smart_
 constexpr const char* kVqeInputMigratedPath = "/data/local/openstation/.vqe_input_1627";
 constexpr const char* kWakePreRollMigratedPath = "/data/local/openstation/.wake_preroll_203";
 constexpr const char* kWakePreRoll204MigratedPath = "/data/local/openstation/.wake_preroll_204";
+constexpr const char* kKwsTuningMigratedPath = "/data/local/openstation/.kws_tuning_205";
 constexpr const char* kDspRestoredPath = "/data/local/openstation/.dsp_restored_1638";
 
 using openstation::g_stop;
@@ -379,6 +380,17 @@ int main(int argc, char** argv) {
             LOGI("Main", "Updated default wake pre-roll buffer to 1400 ms");
         }
         if (saved) write_text_file_atomic(kWakePreRoll204MigratedPath, "1\n");
+    }
+    if (loaded_cfg && !file_exists_plain(kKwsTuningMigratedPath)) {
+        bool saved = true;
+        if (std::abs(cfg.assistant.kws_threshold - 0.20f) < 1e-4f &&
+            std::abs(cfg.assistant.kws_score - 1.5f) < 1e-4f) {
+            cfg.assistant.kws_threshold = 0.30f;
+            cfg.assistant.kws_score = 1.2f;
+            saved = cfg.save();
+            LOGI("Main", "Updated default KWS tuning (threshold 0.20 -> 0.30, score 1.50 -> 1.20)");
+        }
+        if (saved) write_text_file_atomic(kKwsTuningMigratedPath, "1\n");
     }
     if (!cfg.save_blocked() && !file_exists_plain(kStockAgentMigratedPath)) {
         bool saved = true;
