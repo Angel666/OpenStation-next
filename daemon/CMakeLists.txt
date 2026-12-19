@@ -165,6 +165,7 @@ if(OPENSTATION_BUILD_TESTS)
         apps_catalog_policy_test
         assistant_intents_test
         audio_recovery_policy_test
+        audio_thread_priority_test
         dictation_policy_test
         framebuffer_pixel_test
         ha_client_test

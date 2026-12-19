@@ -7,28 +7,53 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
-import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
 import com.openstation.launcher.YandexMusicActivity
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+@OptIn(UnstableApi::class)
 class YandexMusicPlayer(private val context: Context) {
 
     companion object {
         private const val TRANSIENT_RESUME_WINDOW_MS = 3 * 60_000L
-        private const val TAG = "YmNativePlayer"
+        private const val TAG = "YmExoPlayer"
         const val ACTION_MUSIC_STATE = "com.openstation.launcher.MUSIC_STATE"
         const val EXTRA_SNAPSHOT_JSON = "snapshot_json"
 
@@ -75,7 +100,6 @@ class YandexMusicPlayer(private val context: Context) {
     }
 
     val api = YandexMusicApi(context)
-    private val proxyServer = AesCtrProxyServer()
     private val audioManager = context.getSystemService(AudioManager::class.java)
     private val wifiLock: WifiManager.WifiLock? = try {
         val wm = context.applicationContext.getSystemService(WifiManager::class.java)
@@ -85,11 +109,21 @@ class YandexMusicPlayer(private val context: Context) {
         }
     } catch (_: Throwable) { null }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val exoThread = HandlerThread("YmExoPlayer").apply { start() }
+    private val exoHandler = Handler(exoThread.looper)
     private val worker = Executors.newSingleThreadExecutor()
     private val netPool = Executors.newCachedThreadPool()
 
     private val lock = Any()
-    private var mediaPlayer: MediaPlayer? = null
+    // Accessed strictly on exoThread:
+    private var exoPlayer: ExoPlayer? = null
+    private var exoPlayerToken: Long = 0L
+    // Shadow state guarded by `lock` for non-blocking cross-thread snapshots:
+    private var hasExoPlayer = false
+    private var exoAnchorPosMs = 0L
+    private var exoAnchorElapsedMs = 0L
+    private var exoAnchorPlaying = false
+    private var exoKnownDurationMs = 0L
     private var mediaSession: MediaSession? = null
     private var focusRequest: AudioFocusRequest? = null
 
@@ -177,19 +211,64 @@ class YandexMusicPlayer(private val context: Context) {
         }
     }
 
+    private val exoAnchorSyncRunnable = object : Runnable {
+        override fun run() {
+            if (released) return
+            val p = exoPlayer ?: return
+            val tok = exoPlayerToken
+            val pos = p.currentPosition.coerceAtLeast(0L)
+            val dur = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            val playing = p.isPlaying
+            val now = SystemClock.elapsedRealtime()
+            synchronized(lock) {
+                if (playTokenGen.get() == tok && hasExoPlayer) {
+                    exoAnchorPosMs = pos
+                    exoAnchorElapsedMs = now
+                    exoAnchorPlaying = playing
+                    if (dur > 0L) {
+                        exoKnownDurationMs = dur
+                        lastReportedDurMs = dur
+                    }
+                }
+            }
+            if (playing && !released) {
+                exoHandler.postDelayed(this, 500L)
+            }
+        }
+    }
+
+    private fun currentPositionLocked(): Long {
+        if (isPaused && currentTrack?.id == savedPausedTrackId && !exoAnchorPlaying) {
+            return savedPausedPosMs.coerceAtLeast(0L)
+        }
+        if (isBuffering && !isPlaying) {
+            return if (currentTrack?.id == savedPausedTrackId) savedPausedPosMs.coerceAtLeast(0L) else 0L
+        }
+        if (!hasExoPlayer && !isPaused) return 0L
+        val raw = if (exoAnchorPlaying) {
+            exoAnchorPosMs + (SystemClock.elapsedRealtime() - exoAnchorElapsedMs).coerceAtLeast(0L)
+        } else {
+            exoAnchorPosMs
+        }
+        val maxDur = exoKnownDurationMs.takeIf { it > 0L } ?: (currentTrack?.durationMs ?: 0L)
+        return if (maxDur > 0L) raw.coerceIn(0L, maxDur) else raw.coerceAtLeast(0L)
+    }
+
+    private fun currentDurationLocked(): Long {
+        val d = exoKnownDurationMs
+        return if (d > 0L) d else (currentTrack?.durationMs ?: lastReportedDurMs)
+    }
+
     private val pauseReleaseRunnable = Runnable {
         if (released) return@Runnable
         submitWorker {
             val releasedIdle = synchronized(lock) {
-                val mp = mediaPlayer
-                if (mp != null && isPaused && !isPlaying && !isBuffering) {
-                    val curPos = try {
-                        mp.currentPosition.toLong().coerceAtLeast(0L)
-                    } catch (_: Throwable) {
-                        savedPausedPosMs
-                    }
+                if (hasExoPlayer && isPaused && !isPlaying && !isBuffering) {
+                    val curPos = currentPositionLocked()
                     savedPausedPosMs = curPos
                     savedPausedTrackId = currentTrack?.id ?: ""
+                    exoAnchorPlaying = false
+                    exoAnchorPosMs = curPos
                     fastPlaying = false
                     releaseMediaPlayerLocked()
                     abandonFocusLocked()
@@ -201,7 +280,7 @@ class YandexMusicPlayer(private val context: Context) {
                 }
             }
             if (releasedIdle) {
-                Log.i(TAG, "Released idle paused MediaPlayer to cool audio HAL (savedPos=${savedPausedPosMs}ms)")
+                Log.i(TAG, "Released idle paused ExoPlayer to cool audio HAL (savedPos=${savedPausedPosMs}ms)")
                 emitSnapshot(forceDaemon = true)
             }
         }
@@ -258,38 +337,38 @@ class YandexMusicPlayer(private val context: Context) {
         synchronized(lock) {
             savedPausedPosMs = 0L
             savedPausedTrackId = ""
-            releaseMediaPlayerLocked()
+            hasExoPlayer = false
+            exoAnchorPlaying = false
+            exoAnchorPosMs = 0L
+            exoKnownDurationMs = 0L
             abandonFocusLocked()
             releaseWifiLock()
         }
+        val latch = CountDownLatch(1)
+        val posted = try {
+            exoHandler.post {
+                releaseExoPlayerOnExoThread()
+                latch.countDown()
+            }
+        } catch (_: Throwable) {
+            false
+        }
+        if (posted) {
+            try { latch.await(600, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        }
+        try { exoThread.quitSafely() } catch (_: Throwable) {}
         try {
             mediaSession?.isActive = false
             mediaSession?.release()
         } catch (_: Throwable) {}
-        proxyServer.stop()
         worker.shutdownNow()
         netPool.shutdownNow()
     }
 
     fun getSnapshot(): YmPlayerSnapshot {
         synchronized(lock) {
-            val pos = try {
-                val mp = mediaPlayer
-                if (mp != null && (isPlaying || isPaused) && !isBuffering) {
-                    mp.currentPosition.toLong()
-                } else if (isPaused && currentTrack?.id == savedPausedTrackId) {
-                    savedPausedPosMs
-                } else {
-                    0L
-                }
-            } catch (_: Throwable) {
-                if (isPaused && currentTrack?.id == savedPausedTrackId) savedPausedPosMs else 0L
-            }
-            val dur = try {
-                val mp = mediaPlayer
-                val d = if (mp != null && (isPlaying || isPaused) && !isBuffering) mp.duration.toLong() else 0L
-                if (d > 0L) d else (currentTrack?.durationMs ?: lastReportedDurMs)
-            } catch (_: Throwable) { currentTrack?.durationMs ?: 0L }
+            val pos = currentPositionLocked()
+            val dur = currentDurationLocked()
             if (dur > 0L) lastReportedDurMs = dur
 
             val startIdx = currentIndex.coerceIn(0, queue.size)
@@ -350,12 +429,7 @@ class YandexMusicPlayer(private val context: Context) {
                 isPaused -> PlaybackState.STATE_PAUSED
                 else -> PlaybackState.STATE_STOPPED
             }
-            val pos = try {
-                mediaPlayer?.currentPosition?.toLong()
-                    ?: if (isPaused && currentTrack?.id == savedPausedTrackId) savedPausedPosMs else 0L
-            } catch (_: Throwable) {
-                if (isPaused && currentTrack?.id == savedPausedTrackId) savedPausedPosMs else 0L
-            }
+            val pos = currentPositionLocked()
             val pb = PlaybackState.Builder()
                 .setActions(
                     PlaybackState.ACTION_PLAY or
@@ -451,12 +525,18 @@ class YandexMusicPlayer(private val context: Context) {
         } catch (_: Throwable) {}
     }
 
+    private fun currentGainLocked(): Float =
+        (if (assistantDucked) 0.16f else 1.0f) * (if (focusDucked) 0.25f else 1.0f)
+
     private fun applyPlayerVolumeLocked() {
-        val mp = mediaPlayer ?: return
-        val g = (if (assistantDucked) 0.16f else 1.0f) * (if (focusDucked) 0.25f else 1.0f)
-        try {
-            mp.setVolume(g, g)
-        } catch (_: Throwable) {}
+        if (!hasExoPlayer) return
+        val g = currentGainLocked()
+        val tok = playTokenGen.get()
+        exoHandler.post {
+            if (exoPlayerToken == tok) {
+                try { exoPlayer?.volume = g } catch (_: Throwable) {}
+            }
+        }
     }
 
     fun setDuck(ducked: Boolean) {
@@ -774,26 +854,31 @@ class YandexMusicPlayer(private val context: Context) {
             var resumeIdx = -1
             var resumePosMs = 0L
             val action = synchronized(lock) {
-                val mp = mediaPlayer
                 if (isBuffering) {
                     0
-                } else if (mp != null && isPaused) {
+                } else if (hasExoPlayer && isPaused) {
                     requestFocusLocked()
                     acquireWifiLock()
-                    try {
-                        mp.start()
-                        isPlaying = true
-                        isPaused = false
-                        fastPlaying = true
-                        savedPausedPosMs = 0L
-                        savedPausedTrackId = ""
-                        applyPlayerVolumeLocked()
-                        updateMediaSessionLocked()
-                        1
-                    } catch (_: Throwable) {
-                        0
+                    val tok = playTokenGen.get()
+                    val gain = currentGainLocked()
+                    isPlaying = true
+                    isPaused = false
+                    fastPlaying = true
+                    exoAnchorElapsedMs = SystemClock.elapsedRealtime()
+                    exoAnchorPlaying = true
+                    savedPausedPosMs = 0L
+                    savedPausedTrackId = ""
+                    updateMediaSessionLocked()
+                    exoHandler.post {
+                        if (exoPlayerToken == tok && !released) {
+                            exoPlayer?.let { p ->
+                                p.volume = gain
+                                p.play()
+                            }
+                        }
                     }
-                } else if (currentTrack != null && currentIndex in queue.indices && mp == null) {
+                    1
+                } else if (currentTrack != null && currentIndex in queue.indices && !hasExoPlayer) {
                     resumeIdx = currentIndex
                     resumePosMs = if (isPaused && currentTrack?.id == savedPausedTrackId && savedPausedPosMs > 0L) {
                         savedPausedPosMs
@@ -827,9 +912,8 @@ class YandexMusicPlayer(private val context: Context) {
     private fun pauseInternal() {
         submitWorker {
             val changed = synchronized(lock) {
-                val mp = mediaPlayer
                 if (isBuffering && !isPlaying && currentTrack != null) {
-                    // Pause must also cancel a pending URL lookup or prepareAsync().
+                    // Pause must also cancel a pending URL lookup or prepare().
                     playTokenGen.incrementAndGet()
                     releaseMediaPlayerLocked()
                     abandonFocusLocked()
@@ -839,22 +923,32 @@ class YandexMusicPlayer(private val context: Context) {
                     fastPlaying = false
                     updateMediaSessionLocked()
                     true
-                } else if (mp != null && isPlaying && !isPaused) {
-                    val curPos = try {
-                        mp.currentPosition.toLong().coerceAtLeast(0L)
-                    } catch (_: Throwable) {
-                        savedPausedPosMs
-                    }
+                } else if (hasExoPlayer && isPlaying && !isPaused) {
+                    val tok = playTokenGen.get()
+                    val curPos = currentPositionLocked()
                     savedPausedPosMs = curPos
                     savedPausedTrackId = currentTrack?.id ?: ""
-                    try {
-                        mp.pause()
-                    } catch (_: Throwable) {}
+                    exoAnchorPlaying = false
+                    exoAnchorPosMs = curPos
                     isPlaying = false
                     isPaused = true
                     fastPlaying = false
                     releaseWifiLock()
                     updateMediaSessionLocked()
+                    exoHandler.post {
+                        if (exoPlayerToken == tok) {
+                            exoPlayer?.let { p ->
+                                p.pause()
+                                val exactPos = p.currentPosition.coerceAtLeast(0L)
+                                synchronized(lock) {
+                                    if (playTokenGen.get() == tok && isPaused && currentTrack?.id == savedPausedTrackId) {
+                                        savedPausedPosMs = exactPos
+                                        exoAnchorPosMs = exactPos
+                                    }
+                                }
+                            }
+                        }
+                    }
                     true
                 } else {
                     false
@@ -941,13 +1035,8 @@ class YandexMusicPlayer(private val context: Context) {
     fun prev() {
         cancelPauseRelease()
         submitWorker {
-            val curPos = synchronized(lock) {
-                try {
-                    mediaPlayer?.currentPosition
-                        ?: if (isPaused && currentTrack?.id == savedPausedTrackId) savedPausedPosMs.toInt() else 0
-                } catch (_: Throwable) { 0 }
-            }
-            if (curPos > 4500) {
+            val curPos = synchronized(lock) { currentPositionLocked() }
+            if (curPos > 4500L) {
                 seekTo(0L)
                 return@submitWorker
             }
@@ -1029,21 +1118,30 @@ class YandexMusicPlayer(private val context: Context) {
         submitWorker {
             var updated = false
             synchronized(lock) {
-                val mp = mediaPlayer
-                if (mp != null && !isBuffering) {
-                    try {
-                        val dur = mp.duration.toLong()
-                        val requested = if (relative) mp.currentPosition.toLong() + posMs else posMs
-                        val tgt = if (dur > 0L) requested.coerceIn(0L, dur) else requested.coerceIn(0L, Int.MAX_VALUE.toLong())
-                        mp.seekTo(tgt.toInt())
-                        updateMediaSessionLocked()
-                        updated = true
-                    } catch (_: Throwable) {}
+                if (hasExoPlayer && !isBuffering) {
+                    val tok = playTokenGen.get()
+                    val dur = currentDurationLocked()
+                    val requested = if (relative) currentPositionLocked() + posMs else posMs
+                    val tgt = if (dur > 0L) requested.coerceIn(0L, dur) else requested.coerceAtLeast(0L)
+                    exoAnchorPosMs = tgt
+                    exoAnchorElapsedMs = SystemClock.elapsedRealtime()
+                    if (isPaused) {
+                        savedPausedPosMs = tgt
+                        savedPausedTrackId = currentTrack?.id ?: ""
+                    }
+                    updateMediaSessionLocked()
+                    exoHandler.post {
+                        if (exoPlayerToken == tok) {
+                            exoPlayer?.seekTo(tgt)
+                        }
+                    }
+                    updated = true
                 } else if (isPaused && currentTrack != null) {
                     val dur = lastReportedDurMs.coerceAtLeast(currentTrack?.durationMs ?: 0L)
                     val requested = if (relative) savedPausedPosMs + posMs else posMs
-                    savedPausedPosMs = if (dur > 0L) requested.coerceIn(0L, dur) else requested.coerceIn(0L, Int.MAX_VALUE.toLong())
+                    savedPausedPosMs = if (dur > 0L) requested.coerceIn(0L, dur) else requested.coerceAtLeast(0L)
                     savedPausedTrackId = currentTrack?.id ?: ""
+                    exoAnchorPosMs = savedPausedPosMs
                     updateMediaSessionLocked()
                     updated = true
                 }
@@ -1250,107 +1348,30 @@ class YandexMusicPlayer(private val context: Context) {
                 val stream = if (track.localPath == null) api.resolveStream(track.id, forceNormalQuality = forceNormalQuality) else null
                 if (playTokenGen.get() != tok || released) return@submitNet
 
-                val playUrl = track.localPath ?: if (stream != null) {
-                    proxyServer.registerStream(stream.url, stream.keyHex, stream.codec)
-                } else {
-                    return@submitNet
-                }
-
+                val initialGain: Float
                 synchronized(lock) {
                     if (playTokenGen.get() != tok || released || yieldedToExternal) return@submitNet
                     currentCodecLabel = stream?.label ?: track.localPath.orEmpty().substringAfterLast('.').uppercase()
                     requestFocusLocked()
                     if (track.localPath == null) acquireWifiLock() else releaseWifiLock()
+                    hasExoPlayer = true
+                    exoAnchorPosMs = resumeSeekMs.coerceAtLeast(0L)
+                    exoAnchorElapsedMs = SystemClock.elapsedRealtime()
+                    exoAnchorPlaying = false
+                    exoKnownDurationMs = track.durationMs
+                    initialGain = currentGainLocked()
+                }
 
-                    val mp = MediaPlayer()
-                    mediaPlayer = mp
-                    mp.setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build()
+                exoHandler.post {
+                    startExoPlayerOnExoThread(
+                        tok = tok,
+                        track = track,
+                        stream = stream,
+                        forceNormalQuality = forceNormalQuality,
+                        resumeSeekMs = resumeSeekMs,
+                        sid = sid,
+                        initialGain = initialGain
                     )
-                    mp.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-                    mp.setOnInfoListener { _, what, extra ->
-                        if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START ||
-                            what == MediaPlayer.MEDIA_INFO_BUFFERING_END
-                        ) {
-                            Log.i(TAG, "MediaPlayer info what=$what extra=$extra for ${track.id}")
-                        }
-                        false
-                    }
-                    mp.setOnPreparedListener { readyMp ->
-                        synchronized(lock) {
-                            if (playTokenGen.get() != tok || released || yieldedToExternal || mediaPlayer !== readyMp) return@setOnPreparedListener
-                            isBuffering = false
-                            isPlaying = true
-                            isPaused = false
-                            fastPlaying = true
-                            currentTrackStartElapsed = SystemClock.elapsedRealtime()
-                            val durMs = readyMp.duration.toLong().coerceAtLeast(track.durationMs)
-                            lastReportedDurMs = durMs
-                            if (resumeSeekMs > 0L) {
-                                try {
-                                    val tgt = if (durMs > 1200L) resumeSeekMs.coerceIn(0L, durMs - 1000L) else resumeSeekMs
-                                    readyMp.seekTo(tgt.toInt())
-                                } catch (_: Throwable) {}
-                            }
-                            applyPlayerVolumeLocked()
-                            readyMp.start()
-                            consecutivePlaybackErrors = 0
-                            updateMediaSessionLocked()
-                        }
-                        startProgressTicker()
-                        emitSnapshot(forceDaemon = true)
-                        lastTickerTrackId = track.id
-                        if (sid.isNotEmpty()) {
-                            enqueueRotorFeedback(sid, "trackStarted", track)
-                        }
-                        loadCoverForMediaSession(track, tok)
-                    }
-                    mp.setOnCompletionListener { completed ->
-                        synchronized(lock) {
-                            if (playTokenGen.get() != tok || released || mediaPlayer !== completed) return@setOnCompletionListener
-                        }
-                        val playedSec = ((SystemClock.elapsedRealtime() - currentTrackStartElapsed).coerceAtLeast(0L)) / 1000.0
-                        val totalSec = track.durationMs / 1000.0
-                        if (sid.isNotEmpty()) {
-                            enqueueRotorFeedback(sid, "trackFinished", track, playedSec = playedSec, totalSec = totalSec)
-                        }
-                        advanceQueue(tok, skipped = false)
-                    }
-                    mp.setOnErrorListener { _, what, extra ->
-                        Log.w(TAG, "MediaPlayer error what=$what extra=$extra for ${track.id}")
-                        if (playTokenGen.get() != tok || released) return@setOnErrorListener true
-                        submitWorker {
-                            // A skip, stop or shuffle can run while the callback waits for the worker.
-                            val retryIndex = synchronized(lock) {
-                                if (playTokenGen.get() != tok || released || mediaPlayer !== mp) return@submitWorker
-                                currentIndex
-                            }
-                            if (!forceNormalQuality) {
-                                startTrackAtLocked(retryIndex, forceNormalQuality = true, resumeSeekMs = resumeSeekMs)
-                            } else {
-                                val tryNext = synchronized(lock) {
-                                    isBuffering = false
-                                    isPlaying = false
-                                    isPaused = false
-                                    fastPlaying = false
-                                    releaseMediaPlayerLocked()
-                                    abandonFocusLocked()
-                                    releaseWifiLock()
-                                    lastError = "Ошибка воспроизведения (${track.title})"
-                                    updateMediaSessionLocked()
-                                    ++consecutivePlaybackErrors < queue.size
-                                }
-                                emitSnapshot(forceDaemon = true)
-                                if (tryNext) advanceQueue(tok, skipped = false)
-                            }
-                        }
-                        true
-                    }
-                    mp.setDataSource(playUrl)
-                    mp.prepareAsync()
                 }
             } catch (ae: YandexMusicApi.AuthException) {
                 if (playTokenGen.get() == tok) {
@@ -1374,18 +1395,294 @@ class YandexMusicPlayer(private val context: Context) {
         }
     }
 
-    private fun releaseMediaPlayerLocked() {
-        val mp = mediaPlayer
-        mediaPlayer = null
-        if (mp != null) {
-            try { mp.setOnPreparedListener(null) } catch (_: Throwable) {}
-            try { mp.setOnCompletionListener(null) } catch (_: Throwable) {}
-            try { mp.setOnErrorListener(null) } catch (_: Throwable) {}
-            try { mp.setOnInfoListener(null) } catch (_: Throwable) {}
-            try { if (mp.isPlaying) mp.stop() } catch (_: Throwable) {}
-            try { mp.reset() } catch (_: Throwable) {}
-            try { mp.release() } catch (_: Throwable) {}
+    private fun startExoPlayerOnExoThread(
+        tok: Long,
+        track: YmTrack,
+        stream: YmStreamInfo?,
+        forceNormalQuality: Boolean,
+        resumeSeekMs: Long,
+        sid: String,
+        initialGain: Float
+    ) {
+        if (playTokenGen.get() != tok || released || yieldedToExternal) return
+        releaseExoPlayerOnExoThread()
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                1_500,  // bufferForPlaybackMs
+                3_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setBackBuffer(10_000, true)
+            .build()
+
+        val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
+            .setMinPcmBufferDurationUs(750_000)
+            .setMaxPcmBufferDurationUs(1_500_000)
+            .build()
+
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
+                    .build()
+            }
         }
+
+        val player = ExoPlayer.Builder(context, renderersFactory)
+            .setLooper(exoThread.looper)
+            .setLoadControl(loadControl)
+            .build()
+
+        exoPlayer = player
+        exoPlayerToken = tok
+
+        val exoAttrs = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        player.setAudioAttributes(exoAttrs, /* handleAudioFocus = */ false)
+        player.setWakeMode(C.WAKE_MODE_NETWORK)
+        player.volume = initialGain
+
+        var readyReported = false
+
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                if (exoPlayer !== player) return
+                // Media3 reports elapsedRealtime (~device uptime) before the very first write.
+                if (elapsedSinceLastFeedMs > 60_000L) return
+                Log.w(
+                    TAG,
+                    "Audio underrun: buf=${bufferSize}B (${bufferSizeMs}ms), " +
+                        "elapsedSinceLastFeed=${elapsedSinceLastFeedMs}ms, track=${track.id}"
+                )
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                if (exoPlayer !== player) return
+                Log.i(
+                    TAG,
+                    "Decoder initialized: $decoderName (${initializationDurationMs}ms) " +
+                        "codec=$currentCodecLabel track=${track.id}"
+                )
+            }
+
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                wasCanceled: Boolean
+            ) {
+                if (!wasCanceled && exoPlayer === player) {
+                    Log.w(TAG, "Upstream load error for ${track.id}: ${error.message}")
+                }
+            }
+        })
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playTokenGen.get() != tok || released || yieldedToExternal || exoPlayer !== player) return
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> {
+                        if (readyReported) {
+                            Log.w(TAG, "Rebuffering mid-track for ${track.id} at ${player.currentPosition}ms")
+                        }
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        synchronized(lock) {
+                            if (playTokenGen.get() != tok || exoPlayer !== player) return
+                            exoAnchorPosMs = pos
+                            exoAnchorElapsedMs = SystemClock.elapsedRealtime()
+                            exoAnchorPlaying = false
+                            if (readyReported) {
+                                isBuffering = true
+                                updateMediaSessionLocked()
+                            }
+                        }
+                        if (readyReported) emitSnapshot(forceDaemon = false)
+                    }
+                    Player.STATE_READY -> {
+                        val rawDur = player.duration
+                        val durMs = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else track.durationMs
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val now = SystemClock.elapsedRealtime()
+                        val firstReady = !readyReported
+                        readyReported = true
+                        synchronized(lock) {
+                            if (playTokenGen.get() != tok || released || yieldedToExternal || exoPlayer !== player) return
+                            isBuffering = false
+                            val activePlaying = player.playWhenReady && !isPaused
+                            isPlaying = activePlaying
+                            fastPlaying = activePlaying
+                            if (firstReady) {
+                                currentTrackStartElapsed = now
+                                savedPausedPosMs = 0L
+                                savedPausedTrackId = ""
+                                consecutivePlaybackErrors = 0
+                            }
+                            exoKnownDurationMs = durMs
+                            lastReportedDurMs = durMs
+                            exoAnchorPosMs = pos
+                            exoAnchorElapsedMs = now
+                            exoAnchorPlaying = player.isPlaying
+                            updateMediaSessionLocked()
+                        }
+                        if (firstReady) {
+                            startProgressTicker()
+                            emitSnapshot(forceDaemon = true)
+                            lastTickerTrackId = track.id
+                            if (sid.isNotEmpty()) {
+                                enqueueRotorFeedback(sid, "trackStarted", track)
+                            }
+                            loadCoverForMediaSession(track, tok)
+                        } else {
+                            emitSnapshot(forceDaemon = false)
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        exoHandler.removeCallbacks(exoAnchorSyncRunnable)
+                        synchronized(lock) {
+                            if (playTokenGen.get() != tok || released || exoPlayer !== player) return
+                            exoAnchorPlaying = false
+                            isPlaying = false
+                            fastPlaying = false
+                        }
+                        val playedSec = ((SystemClock.elapsedRealtime() - currentTrackStartElapsed).coerceAtLeast(0L)) / 1000.0
+                        val totalSec = track.durationMs / 1000.0
+                        if (sid.isNotEmpty()) {
+                            enqueueRotorFeedback(sid, "trackFinished", track, playedSec = playedSec, totalSec = totalSec)
+                        }
+                        advanceQueue(tok, skipped = false)
+                    }
+                    Player.STATE_IDLE -> Unit
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                if (playTokenGen.get() != tok || released || exoPlayer !== player) return
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val now = SystemClock.elapsedRealtime()
+                synchronized(lock) {
+                    if (playTokenGen.get() != tok) return
+                    exoAnchorPosMs = pos
+                    exoAnchorElapsedMs = now
+                    exoAnchorPlaying = isPlayingNow
+                }
+                exoHandler.removeCallbacks(exoAnchorSyncRunnable)
+                if (isPlayingNow && !released) {
+                    exoHandler.postDelayed(exoAnchorSyncRunnable, 500L)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (playTokenGen.get() != tok || released || exoPlayer !== player) return
+                val pos = newPosition.positionMs.coerceAtLeast(0L)
+                val now = SystemClock.elapsedRealtime()
+                synchronized(lock) {
+                    if (playTokenGen.get() != tok) return
+                    exoAnchorPosMs = pos
+                    exoAnchorElapsedMs = now
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                Log.w(TAG, "ExoPlayer error (${error.errorCodeName}) for ${track.id}: ${error.message}", error)
+                if (playTokenGen.get() != tok || released || exoPlayer !== player) return
+                submitWorker {
+                    val retryIndex = synchronized(lock) {
+                        if (playTokenGen.get() != tok || released) return@submitWorker
+                        currentIndex
+                    }
+                    if (!forceNormalQuality && track.localPath == null) {
+                        startTrackAtLocked(retryIndex, forceNormalQuality = true, resumeSeekMs = resumeSeekMs)
+                    } else {
+                        val tryNext = synchronized(lock) {
+                            if (playTokenGen.get() != tok || released) return@submitWorker
+                            isBuffering = false
+                            isPlaying = false
+                            isPaused = false
+                            fastPlaying = false
+                            releaseMediaPlayerLocked()
+                            abandonFocusLocked()
+                            releaseWifiLock()
+                            lastError = "Ошибка воспроизведения (${track.title})"
+                            updateMediaSessionLocked()
+                            ++consecutivePlaybackErrors < queue.size
+                        }
+                        emitSnapshot(forceDaemon = true)
+                        if (tryNext) advanceQueue(tok, skipped = false)
+                    }
+                }
+            }
+        })
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+        val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4)
+
+        val mediaSource = if (track.localPath != null) {
+            ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context), extractorsFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(MediaItem.fromUri(Uri.fromFile(File(track.localPath))))
+        } else {
+            val dsFactory = YandexAesCtrDataSource.Factory(stream!!.keyHex)
+            ProgressiveMediaSource.Factory(dsFactory, extractorsFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(MediaItem.fromUri(stream.url))
+        }
+
+        val startPosMs = if (resumeSeekMs > 0L) {
+            if (track.durationMs > 1200L) resumeSeekMs.coerceIn(0L, track.durationMs - 1000L) else resumeSeekMs
+        } else {
+            C.TIME_UNSET
+        }
+        player.setMediaSource(mediaSource, startPosMs)
+        player.playWhenReady = true
+        player.prepare()
+    }
+
+    private fun releaseExoPlayerOnExoThread() {
+        exoHandler.removeCallbacks(exoAnchorSyncRunnable)
+        val p = exoPlayer
+        exoPlayer = null
+        exoPlayerToken = 0L
+        if (p != null) {
+            try { p.stop() } catch (_: Throwable) {}
+            try { p.release() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun releaseMediaPlayerLocked() {
+        hasExoPlayer = false
+        exoAnchorPlaying = false
+        exoAnchorPosMs = 0L
+        exoKnownDurationMs = 0L
+        try {
+            exoHandler.post { releaseExoPlayerOnExoThread() }
+        } catch (_: Throwable) {}
     }
 
     private fun refillRotorQueue(sessionId: String, currentTailIds: List<String>) {

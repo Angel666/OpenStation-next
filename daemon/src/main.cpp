@@ -9,6 +9,7 @@
 #include "hw/alsa_card_discovery.hpp"
 #include "hw/alsa_mixer.hpp"
 #include "hw/audio_engine.hpp"
+#include "hw/audio_thread_priority.hpp"
 #include "hw/hdmi_route_worker.hpp"
 #include "hw/framebuffer_hw.hpp"
 #include "hw/face_styles.hpp"
@@ -1128,6 +1129,16 @@ int main(int argc, char** argv) {
         }
         std::lock_guard<std::mutex> lk(vol_apply_mu);
         reconcile_unlocked();
+    };
+
+    openstation::AudioHalPriorityEnforcer hal_priority_enforcer;
+    std::mutex hal_prio_mu;
+    auto enforce_audio_hal_priority = [&]() {
+        std::lock_guard<std::mutex> lk(hal_prio_mu);
+        for (const auto& ev : hal_priority_enforcer.enforce()) {
+            LOGI("Audio", "Boosted audio HAL thread tid=%d (%s) nice %d -> %d",
+                 ev.tid, ev.comm.c_str(), ev.old_nice, ev.new_nice);
+        }
     };
 
     std::atomic<bool> ext_music_playing{false};
@@ -6970,7 +6981,10 @@ fi
                         keep_track_title = true;
                     }
                 }
-                if (started_yandex_playback) spotify_music.pause_if_playing();
+                if (started_yandex_playback) {
+                    spotify_music.pause_if_playing();
+                    enforce_audio_hal_priority();
+                }
                 update_led_music_playing();
                 if (keep_track_title) {
                     leds.set_music_track_title(full_track_title);
@@ -7864,6 +7878,12 @@ fi
             last_fast_reconcile_tp = now;
             reconcile_volume_if_drifted();
         }
+        static auto last_hal_prio_tp = now;
+        if ((in_boot_audio_window || audio.is_playing() || ext_music_playing.load()) &&
+            (now - last_hal_prio_tp) >= std::chrono::milliseconds(1500)) {
+            last_hal_prio_tp = now;
+            enforce_audio_hal_priority();
+        }
         bool v_act = assistant.is_active() || audio.is_playback_or_tail_active(250);
         leds.set_timer_countdown(timers.next_remaining_sec());
         if ((v_act && (now - last_voice_udp_tp) >= std::chrono::milliseconds(45)) ||
@@ -7930,6 +7950,7 @@ fi
             media_receivers.sync_dns_and_runtime();
             ensure_focus_helper();
             reconcile_volume_if_drifted();
+            enforce_audio_hal_priority();
             if (!dns_late_probed &&
                 std::chrono::duration_cast<std::chrono::seconds>(now - start_tp).count() >= 12) {
                 bool empty_dns = false;
