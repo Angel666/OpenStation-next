@@ -735,14 +735,36 @@
             </div>
 
             <div class="form-row">
-              <label>Местоположение (для прогноза погоды)</label>
+              <label>Местоположение и погода</label>
               <div class="input-send-row">
                 <input type="text" id="locCity" placeholder="Автоопределение по IP..." />
                 <button class="btn btn-sm" id="btnDetectLocation" type="button"><img class="sp-ico" src="/sprites/pin.svg" alt="" aria-hidden="true" /> По IP</button>
                 <button class="btn btn-sm" id="btnTestWeather" type="button"><img class="sp-ico" src="/sprites/sun.svg" alt="" aria-hidden="true" /> Погода</button>
               </div>
+              <div class="grid-2-tight" style="margin-top:8px;">
+                <div class="form-row" style="margin-bottom:0;">
+                  <label for="locWeatherProvider">Источник погоды</label>
+                  <select id="locWeatherProvider">
+                    <option value="auto">Авто (Open-Meteo → Met.no → wttr.in)</option>
+                    <option value="open_meteo">Open-Meteo</option>
+                    <option value="met_no">Met.no (Yr.no)</option>
+                    <option value="wttr">wttr.in</option>
+                  </select>
+                </div>
+                <div class="form-row" style="margin-bottom:0;">
+                  <label for="locWeatherRefreshMin">Автообновление погоды</label>
+                  <select id="locWeatherRefreshMin">
+                    <option value="0">Выключено (вручную / по голосу)</option>
+                    <option value="15">Каждые 15 минут</option>
+                    <option value="30">Каждые 30 минут</option>
+                    <option value="60">Каждый час</option>
+                    <option value="180">Каждые 3 часа</option>
+                    <option value="360">Каждые 6 часов</option>
+                  </select>
+                </div>
+              </div>
               <div class="hint" id="weatherTestResult" style="margin-top:4px;"></div>
-              <div class="hint">Часовой пояс: откройте на ТВ «Настройки → Дата и время». В автоматическом режиме он определяется по IP (VPN может повлиять на результат); для ручного выбора выключите автоматический часовой пояс.</div>
+              <div class="hint">Погода на экране ТВ обновляется в фоне автоматически независимо от ассистента. Часовой пояс: откройте на ТВ «Настройки → Дата и время».</div>
             </div>
 
             <div class="form-row">

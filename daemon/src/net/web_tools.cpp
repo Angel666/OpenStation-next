@@ -1,4 +1,5 @@
 #include "net/web_tools.hpp"
+#include "net/weather_policy.hpp"
 #include "net/http_client.hpp"
 #include "utils/logger.hpp"
 
@@ -473,7 +474,8 @@ json::Value tool_get_weather(const std::string& city,
                              double fallback_lat,
                              double fallback_lon,
                              const std::string& fallback_city,
-                             const std::atomic<bool>* abort_req) {
+                             const std::atomic<bool>* abort_req,
+                             const std::string& provider) {
     using json::Value;
     Value res = Value::make_obj();
     std::string c = trim_ws(city);
@@ -509,122 +511,21 @@ json::Value tool_get_weather(const std::string& city,
         }
     }
     int n_days = std::clamp(days, 1, 3);
+    const std::string norm_provider = normalize_weather_provider(provider);
+    const std::vector<std::string> order = weather_provider_order(norm_provider);
+    const bool explicit_provider = (norm_provider != "auto");
 
-    // Provider 1: wttr.in JSON (localized in Russian, works for Cyrillic & Latin cities).
-    // On some networks (DPI throttling of foreign hosting) its 26 KB answer stalls after the first
-    // ~16 KB: every request then waited out the whole timeout before met.no. After a failure the
-    // provider is skipped for 30 minutes, so only one request pays for it.
-    static std::atomic<int64_t> s_wttr_skip_until_ms{0};
-    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now().time_since_epoch())
-                               .count();
-    if (now_ms >= s_wttr_skip_until_ms.load()) {
-        HttpClientRequest req;
-        req.url = "https://wttr.in/" + url_encode(c) + "?format=j1&lang=ru";
-        req.timeout_ms = 4000;
-        req.abort_req = abort_req;
-        req.headers["Accept"] = "application/json";
-        HttpClientResponse r = http_perform(req);
-        json::Value doc;
-        const bool wttr_ok = r.ok && r.status_code == 200 && json::Parser::parse(r.body, doc);
-        if (!wttr_ok && !(abort_req && abort_req->load())) {
-            s_wttr_skip_until_ms.store(now_ms + 30LL * 60 * 1000);
-            LOGW("Weather", "wttr.in failed (%s, status %d); using met.no for 30 min",
-                 r.error.empty() ? "bad response" : r.error.c_str(), r.status_code);
-        }
-        if (wttr_ok) {
-            const auto* cc_arr = doc.get("current_condition");
-            if (cc_arr && cc_arr->is_arr() && !cc_arr->arr_val.empty()) {
-                const auto& cur = cc_arr->arr_val[0];
-                std::string resolved_city = !hint_city.empty() ? hint_city : c;
-                std::string country;
-                if (const auto* na = doc.get("nearest_area"); na && na->is_arr() && !na->arr_val.empty()) {
-                    if (const auto* an = na->arr_val[0].get("areaName"); an && an->is_arr() && !an->arr_val.empty()) {
-                        if (const auto* v = an->arr_val[0].get("value"); v && v->is_str()) {
-                            if (hint_city.empty()) resolved_city = v->as_str();
-                        }
-                    }
-                    if (const auto* cn = na->arr_val[0].get("country"); cn && cn->is_arr() && !cn->arr_val.empty()) {
-                        if (const auto* v = cn->arr_val[0].get("value"); v && v->is_str()) country = v->as_str();
-                    }
-                }
-                std::string desc;
-                if (const auto* lr = cur.get("lang_ru"); lr && lr->is_arr() && !lr->arr_val.empty()) {
-                    if (const auto* v = lr->arr_val[0].get("value"); v && v->is_str()) desc = v->as_str();
-                } else if (const auto* wd = cur.get("weatherDesc"); wd && wd->is_arr() && !wd->arr_val.empty()) {
-                    if (const auto* v = wd->arr_val[0].get("value"); v && v->is_str()) desc = v->as_str();
-                }
-                std::string wwo = cur.get("weatherCode") ? cur.get("weatherCode")->as_str() : "";
-                std::string cond_code = classify_weather_condition(wwo, desc);
-
-                res["ok"] = Value::make_bool(true);
-                res["provider"] = Value::make_str("wttr.in");
-                res["city"] = Value::make_str(resolved_city);
-                res["stationLocation"] = Value::make_bool(using_station_location);
-                if (!country.empty()) res["country"] = Value::make_str(country);
-
-                Value cur_out = Value::make_obj();
-                int temp_num = 0;
-                if (const auto* x = cur.get("temp_C")) {
-                    cur_out["tempC"] = Value::make_str(x->as_str());
-                    temp_num = static_cast<int>(std::lround(std::atof(x->as_str().c_str())));
-                    cur_out["tempNum"] = Value::make_int(temp_num);
-                }
-                if (const auto* x = cur.get("FeelsLikeC")) {
-                    cur_out["feelsLikeC"] = Value::make_str(x->as_str());
-                    cur_out["feelsLikeNum"] = Value::make_int(static_cast<int>(std::lround(std::atof(x->as_str().c_str()))));
-                }
-                if (const auto* x = cur.get("humidity")) cur_out["humidityPct"] = Value::make_str(x->as_str());
-                if (const auto* x = cur.get("pressure")) cur_out["pressureHpa"] = Value::make_str(x->as_str());
-                if (const auto* x = cur.get("windspeedKmph")) {
-                    double kmh = std::atof(x->as_str().c_str());
-                    double ms = std::round((kmh / 3.6) * 10.0) / 10.0;
-                    cur_out["windMs"] = Value::make_num(ms);
-                }
-                if (const auto* x = cur.get("winddir16Point")) cur_out["windDir"] = Value::make_str(x->as_str());
-                if (!desc.empty()) cur_out["condition"] = Value::make_str(desc);
-                cur_out["conditionCode"] = Value::make_str(cond_code);
-                res["current"] = std::move(cur_out);
-
-                Value fc = Value::make_arr();
-                if (const auto* w_arr = doc.get("weather"); w_arr && w_arr->is_arr()) {
-                    for (size_t i = 0; i < std::min<size_t>(w_arr->arr_val.size(), static_cast<size_t>(n_days)); ++i) {
-                        const auto& d = w_arr->arr_val[i];
-                        Value item = Value::make_obj();
-                        if (const auto* dt = d.get("date")) item["date"] = Value::make_str(dt->as_str());
-                        if (const auto* mn = d.get("mintempC")) item["minC"] = Value::make_str(mn->as_str());
-                        if (const auto* mx = d.get("maxtempC")) item["maxC"] = Value::make_str(mx->as_str());
-                        std::string day_desc;
-                        std::string day_wwo;
-                        if (const auto* h_arr = d.get("hourly"); h_arr && h_arr->is_arr() && h_arr->arr_val.size() > 4) {
-                            const auto& noon = h_arr->arr_val[4];
-                            if (const auto* lr = noon.get("lang_ru"); lr && lr->is_arr() && !lr->arr_val.empty()) {
-                                if (const auto* v = lr->arr_val[0].get("value"); v && v->is_str()) {
-                                    day_desc = v->as_str();
-                                    item["dayCondition"] = Value::make_str(day_desc);
-                                }
-                            }
-                            if (const auto* wc = noon.get("weatherCode"); wc && wc->is_str()) {
-                                day_wwo = wc->as_str();
-                            }
-                        }
-                        item["conditionCode"] = Value::make_str(classify_weather_condition(day_wwo, day_desc));
-                        fc.push(std::move(item));
-                    }
-                }
-                res["forecast"] = std::move(fc);
-                return res;
-            }
-        }
-    }
-
-    // Provider 2 Fallback: direct coordinates (if known) or Open-Meteo Geocoding + Met.no Locationforecast 2.0
     double lat = use_lat;
     double lon = use_lon;
     std::string rname = !hint_city.empty() ? hint_city : c;
     std::string rcountry;
+    bool geo_attempted = (lat != 0.0 || lon != 0.0);
+    bool geo_ok = geo_attempted;
+    std::string last_err;
 
-    if (lat == 0.0 && lon == 0.0) {
+    auto ensure_coords = [&]() -> bool {
+        if (geo_attempted) return geo_ok;
+        geo_attempted = true;
         HttpClientRequest geo_req;
         geo_req.url = "https://geocoding-api.open-meteo.com/v1/search?name=" + url_encode(c) +
                       "&count=1&language=ru&format=json";
@@ -633,131 +534,289 @@ json::Value tool_get_weather(const std::string& city,
         HttpClientResponse geo_r = http_perform(geo_req);
         json::Value geo_doc;
         if (!geo_r.ok || geo_r.status_code != 200 || !json::Parser::parse(geo_r.body, geo_doc)) {
-            res["ok"] = Value::make_bool(false);
-            res["error"] = Value::make_str("Weather providers unreachable: " + geo_r.error);
-            return res;
+            last_err = "Geocoding unreachable: " + geo_r.error;
+            geo_ok = false;
+            return false;
         }
         const auto* g_arr = geo_doc.get("results");
         if (!g_arr || !g_arr->is_arr() || g_arr->arr_val.empty()) {
-            res["ok"] = Value::make_bool(false);
-            res["error"] = Value::make_str("City not found: " + c);
-            return res;
+            last_err = "City not found: " + c;
+            geo_ok = false;
+            return false;
         }
         const auto& g0 = g_arr->arr_val[0];
         lat = g0.get("latitude") ? g0.get("latitude")->as_double(55.7558) : 55.7558;
         lon = g0.get("longitude") ? g0.get("longitude")->as_double(37.6176) : 37.6176;
         rname = g0.get("name") ? g0.get("name")->as_str(c) : c;
         rcountry = g0.get("country") ? g0.get("country")->as_str() : "";
-    }
-
-    char met_url[192];
-    snprintf(met_url, sizeof(met_url),
-             "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=%.4f&lon=%.4f", lat, lon);
-    HttpClientRequest met_req;
-    met_req.url = met_url;
-    met_req.timeout_ms = 6500;
-    met_req.abort_req = abort_req;
-    met_req.headers["User-Agent"] = "OpenStationMax/1.3 (https://openstation.local)";
-    HttpClientResponse met_r = http_perform(met_req);
-    json::Value met_doc;
-    if (!met_r.ok || met_r.status_code != 200 || !json::Parser::parse(met_r.body, met_doc)) {
-        res["ok"] = Value::make_bool(false);
-        res["error"] = Value::make_str("Met.no request failed: " + met_r.error);
-        return res;
-    }
-
-    const auto* props = met_doc.get("properties");
-    const auto* ts = props ? props->get("timeseries") : nullptr;
-    if (!ts || !ts->is_arr() || ts->arr_val.empty()) {
-        res["ok"] = Value::make_bool(false);
-        res["error"] = Value::make_str("Empty forecast timeseries");
-        return res;
-    }
-
-    const auto& t0 = ts->arr_val[0];
-    const auto* d0 = t0.get("data");
-    const auto* inst = d0 ? d0->get("instant") : nullptr;
-    const auto* det = inst ? inst->get("details") : nullptr;
-
-    res["ok"] = Value::make_bool(true);
-    res["provider"] = Value::make_str("met.no");
-    res["city"] = Value::make_str(rname);
-    res["stationLocation"] = Value::make_bool(using_station_location);
-    if (!rcountry.empty()) res["country"] = Value::make_str(rcountry);
-
-    Value cur_out = Value::make_obj();
-    if (det) {
-        if (const auto* x = det->get("air_temperature")) {
-            double td = x->as_double(0.0);
-            int ti = static_cast<int>(std::lround(td));
-            cur_out["tempC"] = Value::make_str(std::to_string(ti));
-            cur_out["tempNum"] = Value::make_int(ti);
-            cur_out["feelsLikeC"] = Value::make_str(std::to_string(ti));
-            cur_out["feelsLikeNum"] = Value::make_int(ti);
-        }
-        if (const auto* x = det->get("relative_humidity")) cur_out["humidityPct"] = Value::make_str(std::to_string(static_cast<int>(std::lround(x->as_double(0.0)))));
-        if (const auto* x = det->get("wind_speed")) cur_out["windMs"] = *x;
-        if (const auto* x = det->get("air_pressure_at_sea_level")) cur_out["pressureHpa"] = *x;
-    }
-    std::string sym0;
-    if (d0) {
-        const auto* n1 = d0->get("next_1_hours") ? d0->get("next_1_hours") : d0->get("next_6_hours");
-        const auto* sum = n1 ? n1->get("summary") : nullptr;
-        const auto* sc = sum ? sum->get("symbol_code") : nullptr;
-        if (sc && sc->is_str()) {
-            sym0 = sc->as_str();
-            cur_out["condition"] = Value::make_str(translate_metno_symbol(sym0));
-        }
-    }
-    cur_out["conditionCode"] = Value::make_str(classify_weather_condition(sym0, ""));
-    res["current"] = std::move(cur_out);
-
-    // Build daily summary forecast from Met.no timeseries (up to n_days)
-    Value fc = Value::make_arr();
-    std::string cur_date;
-    double d_min = 999.0, d_max = -999.0;
-    std::string d_sym;
-    auto flush_day = [&]() {
-        if (cur_date.empty() || d_min > 500.0) return;
-        Value item = Value::make_obj();
-        item["date"] = Value::make_str(cur_date);
-        item["minC"] = Value::make_str(std::to_string(static_cast<int>(std::lround(d_min))));
-        item["maxC"] = Value::make_str(std::to_string(static_cast<int>(std::lround(d_max))));
-        if (!d_sym.empty()) {
-            item["dayCondition"] = Value::make_str(translate_metno_symbol(d_sym));
-        }
-        item["conditionCode"] = Value::make_str(classify_weather_condition(d_sym, ""));
-        fc.push(std::move(item));
+        geo_ok = true;
+        return true;
     };
-    for (const auto& step : ts->arr_val) {
-        const auto* tm = step.get("time");
-        if (!tm || !tm->is_str() || tm->as_str().size() < 10) continue;
-        std::string dt = tm->as_str().substr(0, 10);
-        if (dt != cur_date) {
-            flush_day();
-            if (fc.arr_val.size() >= static_cast<size_t>(n_days)) break;
-            cur_date = dt;
-            d_min = 999.0;
-            d_max = -999.0;
-            d_sym.clear();
+
+    auto try_open_meteo = [&]() -> bool {
+        if (!ensure_coords()) return false;
+        char om_url[320];
+        snprintf(om_url, sizeof(om_url),
+                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                 "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,surface_pressure"
+                 "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+                 "&wind_speed_unit=ms&timezone=auto&forecast_days=%d",
+                 lat, lon, n_days);
+        HttpClientRequest req;
+        req.url = om_url;
+        req.timeout_ms = 5500;
+        req.abort_req = abort_req;
+        req.headers["Accept"] = "application/json";
+        HttpClientResponse r = http_perform(req);
+        json::Value doc;
+        if (!r.ok || r.status_code != 200 || !json::Parser::parse(r.body, doc)) {
+            last_err = "Open-Meteo request failed: " + (r.error.empty() ? std::to_string(r.status_code) : r.error);
+            LOGW("Weather", "%s", last_err.c_str());
+            return false;
         }
-        const auto* d_obj = step.get("data");
-        const auto* i_obj = d_obj ? d_obj->get("instant") : nullptr;
-        const auto* s_det = i_obj ? i_obj->get("details") : nullptr;
-        if (s_det && s_det->get("air_temperature")) {
-            double t = s_det->get("air_temperature")->as_double(0.0);
-            if (t < d_min) d_min = t;
-            if (t > d_max) d_max = t;
+        if (!parse_open_meteo_weather(doc, rname, rcountry, using_station_location, n_days, res)) {
+            last_err = "Open-Meteo returned invalid weather payload";
+            LOGW("Weather", "%s", last_err.c_str());
+            return false;
         }
-        if (d_obj && (d_sym.empty() || tm->as_str().find("T12:") != std::string::npos)) {
-            const auto* nx = d_obj->get("next_6_hours") ? d_obj->get("next_6_hours") : d_obj->get("next_1_hours");
-            const auto* sum = nx ? nx->get("summary") : nullptr;
+        return true;
+    };
+
+    auto try_met_no = [&]() -> bool {
+        if (!ensure_coords()) return false;
+        char met_url[192];
+        snprintf(met_url, sizeof(met_url),
+                 "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=%.4f&lon=%.4f", lat, lon);
+        HttpClientRequest met_req;
+        met_req.url = met_url;
+        met_req.timeout_ms = 6500;
+        met_req.abort_req = abort_req;
+        met_req.headers["User-Agent"] = "OpenStationMax/1.3 (https://openstation.local)";
+        HttpClientResponse met_r = http_perform(met_req);
+        json::Value met_doc;
+        if (!met_r.ok || met_r.status_code != 200 || !json::Parser::parse(met_r.body, met_doc)) {
+            last_err = "Met.no request failed: " + (met_r.error.empty() ? std::to_string(met_r.status_code) : met_r.error);
+            LOGW("Weather", "%s", last_err.c_str());
+            return false;
+        }
+
+        const auto* props = met_doc.get("properties");
+        const auto* ts = props ? props->get("timeseries") : nullptr;
+        if (!ts || !ts->is_arr() || ts->arr_val.empty()) {
+            last_err = "Met.no empty forecast timeseries";
+            return false;
+        }
+
+        const auto& t0 = ts->arr_val[0];
+        const auto* d0 = t0.get("data");
+        const auto* inst = d0 ? d0->get("instant") : nullptr;
+        const auto* det = inst ? inst->get("details") : nullptr;
+
+        res = Value::make_obj();
+        res["ok"] = Value::make_bool(true);
+        res["provider"] = Value::make_str("met.no");
+        res["city"] = Value::make_str(rname);
+        res["stationLocation"] = Value::make_bool(using_station_location);
+        if (!rcountry.empty()) res["country"] = Value::make_str(rcountry);
+
+        Value cur_out = Value::make_obj();
+        if (det) {
+            if (const auto* x = det->get("air_temperature")) {
+                double td = x->as_double(0.0);
+                int ti = static_cast<int>(std::lround(td));
+                cur_out["tempC"] = Value::make_str(std::to_string(ti));
+                cur_out["tempNum"] = Value::make_int(ti);
+                cur_out["feelsLikeC"] = Value::make_str(std::to_string(ti));
+                cur_out["feelsLikeNum"] = Value::make_int(ti);
+            }
+            if (const auto* x = det->get("relative_humidity")) {
+                cur_out["humidityPct"] = Value::make_str(std::to_string(static_cast<int>(std::lround(x->as_double(0.0)))));
+            }
+            if (const auto* x = det->get("wind_speed")) cur_out["windMs"] = *x;
+            if (const auto* x = det->get("air_pressure_at_sea_level")) cur_out["pressureHpa"] = *x;
+        }
+        std::string sym0;
+        if (d0) {
+            const auto* n1 = d0->get("next_1_hours") ? d0->get("next_1_hours") : d0->get("next_6_hours");
+            const auto* sum = n1 ? n1->get("summary") : nullptr;
             const auto* sc = sum ? sum->get("symbol_code") : nullptr;
-            if (sc && sc->is_str()) d_sym = sc->as_str();
+            if (sc && sc->is_str()) {
+                sym0 = sc->as_str();
+                cur_out["condition"] = Value::make_str(translate_metno_symbol(sym0));
+            }
         }
+        cur_out["conditionCode"] = Value::make_str(classify_weather_condition(sym0, ""));
+        res["current"] = std::move(cur_out);
+
+        Value fc = Value::make_arr();
+        std::string cur_date;
+        double d_min = 999.0, d_max = -999.0;
+        std::string d_sym;
+        auto flush_day = [&]() {
+            if (cur_date.empty() || d_min > 500.0) return;
+            Value item = Value::make_obj();
+            item["date"] = Value::make_str(cur_date);
+            item["minC"] = Value::make_str(std::to_string(static_cast<int>(std::lround(d_min))));
+            item["maxC"] = Value::make_str(std::to_string(static_cast<int>(std::lround(d_max))));
+            if (!d_sym.empty()) {
+                item["dayCondition"] = Value::make_str(translate_metno_symbol(d_sym));
+            }
+            item["conditionCode"] = Value::make_str(classify_weather_condition(d_sym, ""));
+            fc.push(std::move(item));
+        };
+        for (const auto& step : ts->arr_val) {
+            const auto* tm = step.get("time");
+            if (!tm || !tm->is_str() || tm->as_str().size() < 10) continue;
+            std::string dt = tm->as_str().substr(0, 10);
+            if (dt != cur_date) {
+                flush_day();
+                if (fc.arr_val.size() >= static_cast<size_t>(n_days)) break;
+                cur_date = dt;
+                d_min = 999.0;
+                d_max = -999.0;
+                d_sym.clear();
+            }
+            const auto* d_obj = step.get("data");
+            const auto* i_obj = d_obj ? d_obj->get("instant") : nullptr;
+            const auto* s_det = i_obj ? i_obj->get("details") : nullptr;
+            if (s_det && s_det->get("air_temperature")) {
+                double t = s_det->get("air_temperature")->as_double(0.0);
+                if (t < d_min) d_min = t;
+                if (t > d_max) d_max = t;
+            }
+            if (d_obj && (d_sym.empty() || tm->as_str().find("T12:") != std::string::npos)) {
+                const auto* nx = d_obj->get("next_6_hours") ? d_obj->get("next_6_hours") : d_obj->get("next_1_hours");
+                const auto* sum = nx ? nx->get("summary") : nullptr;
+                const auto* sc = sum ? sum->get("symbol_code") : nullptr;
+                if (sc && sc->is_str()) d_sym = sc->as_str();
+            }
+        }
+        if (fc.arr_val.size() < static_cast<size_t>(n_days)) flush_day();
+        res["forecast"] = std::move(fc);
+        return true;
+    };
+
+    auto try_wttr = [&]() -> bool {
+        // On some networks (DPI throttling) wttr.in stalls after ~16 KB.
+        // In auto mode, skip wttr.in for 30 min after a failure; explicit wttr always tries directly.
+        static std::atomic<int64_t> s_wttr_skip_until_ms{0};
+        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now().time_since_epoch())
+                                   .count();
+        if (!explicit_provider && now_ms < s_wttr_skip_until_ms.load()) {
+            return false;
+        }
+        HttpClientRequest req;
+        req.url = "https://wttr.in/" + url_encode(c) + "?format=j1&lang=ru";
+        req.timeout_ms = 4500;
+        req.abort_req = abort_req;
+        req.headers["Accept"] = "application/json";
+        HttpClientResponse r = http_perform(req);
+        json::Value doc;
+        const bool wttr_ok = r.ok && r.status_code == 200 && json::Parser::parse(r.body, doc);
+        if (!wttr_ok && !(abort_req && abort_req->load())) {
+            if (!explicit_provider) s_wttr_skip_until_ms.store(now_ms + 30LL * 60 * 1000);
+            last_err = "wttr.in failed: " + (r.error.empty() ? std::to_string(r.status_code) : r.error);
+            LOGW("Weather", "%s", last_err.c_str());
+            return false;
+        }
+        if (!wttr_ok) return false;
+        const auto* cc_arr = doc.get("current_condition");
+        if (!cc_arr || !cc_arr->is_arr() || cc_arr->arr_val.empty()) {
+            last_err = "wttr.in returned empty condition";
+            return false;
+        }
+        const auto& cur = cc_arr->arr_val[0];
+        std::string resolved_city = !hint_city.empty() ? hint_city : c;
+        std::string country;
+        if (const auto* na = doc.get("nearest_area"); na && na->is_arr() && !na->arr_val.empty()) {
+            if (const auto* an = na->arr_val[0].get("areaName"); an && an->is_arr() && !an->arr_val.empty()) {
+                if (const auto* v = an->arr_val[0].get("value"); v && v->is_str()) {
+                    if (hint_city.empty()) resolved_city = v->as_str();
+                }
+            }
+            if (const auto* cn = na->arr_val[0].get("country"); cn && cn->is_arr() && !cn->arr_val.empty()) {
+                if (const auto* v = cn->arr_val[0].get("value"); v && v->is_str()) country = v->as_str();
+            }
+        }
+        std::string desc;
+        if (const auto* lr = cur.get("lang_ru"); lr && lr->is_arr() && !lr->arr_val.empty()) {
+            if (const auto* v = lr->arr_val[0].get("value"); v && v->is_str()) desc = v->as_str();
+        } else if (const auto* wd = cur.get("weatherDesc"); wd && wd->is_arr() && !wd->arr_val.empty()) {
+            if (const auto* v = wd->arr_val[0].get("value"); v && v->is_str()) desc = v->as_str();
+        }
+        std::string wwo = cur.get("weatherCode") ? cur.get("weatherCode")->as_str() : "";
+        std::string cond_code = classify_weather_condition(wwo, desc);
+
+        res = Value::make_obj();
+        res["ok"] = Value::make_bool(true);
+        res["provider"] = Value::make_str("wttr.in");
+        res["city"] = Value::make_str(resolved_city);
+        res["stationLocation"] = Value::make_bool(using_station_location);
+        if (!country.empty()) res["country"] = Value::make_str(country);
+
+        Value cur_out = Value::make_obj();
+        if (const auto* x = cur.get("temp_C")) {
+            cur_out["tempC"] = Value::make_str(x->as_str());
+            cur_out["tempNum"] = Value::make_int(static_cast<int>(std::lround(std::atof(x->as_str().c_str()))));
+        }
+        if (const auto* x = cur.get("FeelsLikeC")) {
+            cur_out["feelsLikeC"] = Value::make_str(x->as_str());
+            cur_out["feelsLikeNum"] = Value::make_int(static_cast<int>(std::lround(std::atof(x->as_str().c_str()))));
+        }
+        if (const auto* x = cur.get("humidity")) cur_out["humidityPct"] = Value::make_str(x->as_str());
+        if (const auto* x = cur.get("pressure")) cur_out["pressureHpa"] = Value::make_str(x->as_str());
+        if (const auto* x = cur.get("windspeedKmph")) {
+            double kmh = std::atof(x->as_str().c_str());
+            double ms = std::round((kmh / 3.6) * 10.0) / 10.0;
+            cur_out["windMs"] = Value::make_num(ms);
+        }
+        if (const auto* x = cur.get("winddir16Point")) cur_out["windDir"] = Value::make_str(x->as_str());
+        if (!desc.empty()) cur_out["condition"] = Value::make_str(desc);
+        cur_out["conditionCode"] = Value::make_str(cond_code);
+        res["current"] = std::move(cur_out);
+
+        Value fc = Value::make_arr();
+        if (const auto* w_arr = doc.get("weather"); w_arr && w_arr->is_arr()) {
+            for (size_t i = 0; i < std::min<size_t>(w_arr->arr_val.size(), static_cast<size_t>(n_days)); ++i) {
+                const auto& d = w_arr->arr_val[i];
+                Value item = Value::make_obj();
+                if (const auto* dt = d.get("date")) item["date"] = Value::make_str(dt->as_str());
+                if (const auto* mn = d.get("mintempC")) item["minC"] = Value::make_str(mn->as_str());
+                if (const auto* mx = d.get("maxtempC")) item["maxC"] = Value::make_str(mx->as_str());
+                std::string day_desc;
+                std::string day_wwo;
+                if (const auto* h_arr = d.get("hourly"); h_arr && h_arr->is_arr() && h_arr->arr_val.size() > 4) {
+                    const auto& noon = h_arr->arr_val[4];
+                    if (const auto* lr = noon.get("lang_ru"); lr && lr->is_arr() && !lr->arr_val.empty()) {
+                        if (const auto* v = lr->arr_val[0].get("value"); v && v->is_str()) {
+                            day_desc = v->as_str();
+                            item["dayCondition"] = Value::make_str(day_desc);
+                        }
+                    }
+                    if (const auto* wc = noon.get("weatherCode"); wc && wc->is_str()) {
+                        day_wwo = wc->as_str();
+                    }
+                }
+                item["conditionCode"] = Value::make_str(classify_weather_condition(day_wwo, day_desc));
+                fc.push(std::move(item));
+            }
+        }
+        res["forecast"] = std::move(fc);
+        return true;
+    };
+
+    for (const std::string& p : order) {
+        if (abort_req && abort_req->load()) break;
+        if (p == "open_meteo" && try_open_meteo()) return res;
+        if (p == "met_no" && try_met_no()) return res;
+        if (p == "wttr" && try_wttr()) return res;
     }
-    if (fc.arr_val.size() < static_cast<size_t>(n_days)) flush_day();
-    res["forecast"] = std::move(fc);
+
+    res = Value::make_obj();
+    res["ok"] = Value::make_bool(false);
+    res["provider"] = Value::make_str(norm_provider);
+    res["error"] = Value::make_str(last_err.empty() ? "Weather providers unreachable" : last_err);
     return res;
 }
 

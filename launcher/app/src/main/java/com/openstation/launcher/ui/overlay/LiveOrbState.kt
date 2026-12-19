@@ -83,6 +83,7 @@ object LiveOrbState {
     @Volatile var weatherCity: String = ""
     @Volatile var weatherValid: Boolean = false
     @Volatile var weatherTimestampMs: Long = 0L
+    @Volatile var weatherUpdatedEpoch: Long = 0L
 
     val rawBands = FloatArray(24)
 
@@ -115,13 +116,23 @@ object LiveOrbState {
         if (changed) notifyListenersDebounced()
     }
 
-    fun updateWeather(valid: Boolean, temp: Int, cond: String, text: String, city: String) {
+    fun updateWeather(
+        valid: Boolean,
+        temp: Int,
+        cond: String,
+        text: String,
+        city: String,
+        updatedEpoch: Long = 0L
+    ) {
         weatherValid = valid
         weatherTemp = temp
         weatherCondition = cond
         weatherConditionText = text
         weatherCity = city
         weatherTimestampMs = SystemClock.elapsedRealtime()
+        if (updatedEpoch > 0L) {
+            weatherUpdatedEpoch = updatedEpoch
+        }
         notifyListenersDebounced()
     }
 

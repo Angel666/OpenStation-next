@@ -1378,15 +1378,26 @@ class MainActivity : ComponentActivity() {
                     val btDiscoverable = btObj?.optBoolean("discoverable", uiState.btDiscoverable) ?: uiState.btDiscoverable
 
                     val lw = root.optJSONObject("lastWeather")
-                    if (lw != null && !LiveOrbState.weatherValid) {
-                        val lwTemp = lw.optInt("tempC", Int.MIN_VALUE)
-                        if (lwTemp != Int.MIN_VALUE) {
+                    if (lw != null) {
+                        val lwEpoch = lw.optLong("updatedEpoch", 0L)
+                        val lwTemp = if (lw.has("tempNum")) lw.optInt("tempNum", Int.MIN_VALUE)
+                        else lw.optInt("tempC", Int.MIN_VALUE)
+                        if (lwTemp != Int.MIN_VALUE &&
+                            (!LiveOrbState.weatherValid || lwEpoch > LiveOrbState.weatherUpdatedEpoch)
+                        ) {
+                            val condCode = lw.optString("conditionCode", "").ifBlank {
+                                lw.optString("condition", "clear")
+                            }
+                            val condText = lw.optString("conditionText", "").ifBlank {
+                                lw.optString("condition", "")
+                            }
                             LiveOrbState.updateWeather(
-                                true,
-                                lwTemp,
-                                lw.optString("condition", "clear"),
-                                lw.optString("conditionText", ""),
-                                lw.optString("city", "")
+                                valid = true,
+                                temp = lwTemp,
+                                cond = condCode,
+                                text = condText,
+                                city = lw.optString("city", ""),
+                                updatedEpoch = lwEpoch
                             )
                         }
                     }

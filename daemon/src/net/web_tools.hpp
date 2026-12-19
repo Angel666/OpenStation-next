@@ -30,7 +30,8 @@ json::Value tool_get_weather(const std::string& city,
                              double fallback_lat = 0.0,
                              double fallback_lon = 0.0,
                              const std::string& fallback_city = "",
-                             const std::atomic<bool>* abort_req = nullptr);
+                             const std::atomic<bool>* abort_req = nullptr,
+                             const std::string& provider = "auto");
 
 json::Value tool_fetch_url(const std::string& url,
                            bool raw = false,

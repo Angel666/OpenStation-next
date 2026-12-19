@@ -149,4 +149,36 @@ int main() {
         std::remove(ro_path.c_str());
     }
 #endif
+
+    // Location weather provider & refresh interval defaults, serialization, and sanitization
+    {
+        DaemonConfig wcfg;
+        assert(wcfg.location.weather_provider == "auto");
+        assert(wcfg.location.weather_refresh_min == 30);
+
+        json::Value patch = json::Value::make_obj();
+        json::Value loc = json::Value::make_obj();
+        loc["weatherProvider"] = json::Value::make_str("open_meteo");
+        loc["weatherRefreshMin"] = json::Value::make_int(60);
+        patch["location"] = std::move(loc);
+        wcfg.from_json(patch);
+        wcfg.sanitize_and_validate();
+        assert(wcfg.location.weather_provider == "open_meteo");
+        assert(wcfg.location.weather_refresh_min == 60);
+
+        json::Value dumped = wcfg.to_json();
+        assert(dumped["location"]["weatherProvider"].as_str() == "open_meteo");
+        assert(dumped["location"]["weatherRefreshMin"].as_int() == 60);
+
+        // Invalid values fall back safely
+        json::Value bad_patch = json::Value::make_obj();
+        json::Value bad_loc = json::Value::make_obj();
+        bad_loc["weatherProvider"] = json::Value::make_str("bogus_provider");
+        bad_loc["weatherRefreshMin"] = json::Value::make_int(-50);
+        bad_patch["location"] = std::move(bad_loc);
+        wcfg.from_json(bad_patch);
+        wcfg.sanitize_and_validate();
+        assert(wcfg.location.weather_provider == "auto");
+        assert(wcfg.location.weather_refresh_min == 0);
+    }
 }

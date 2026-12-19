@@ -236,6 +236,10 @@ void DaemonConfig::sanitize_and_validate() {
     if (!std::isfinite(location.lon)) location.lon = 0.0;
     location.lat = std::clamp(location.lat, -90.0, 90.0);
     location.lon = std::clamp(location.lon, -180.0, 180.0);
+    if (!is_one_of(location.weather_provider, {"auto", "open_meteo", "met_no", "wttr"})) {
+        location.weather_provider = "auto";
+    }
+    location.weather_refresh_min = std::clamp(location.weather_refresh_min, 0, 1440);
     audio.pdm_gain = std::clamp(audio.pdm_gain, 0, 8);
     audio.pdm_filter = std::clamp(audio.pdm_filter, 0, 4);
     audio.mic_sensitivity = std::clamp(audio.mic_sensitivity, 10, 100);
@@ -497,6 +501,8 @@ json::Value DaemonConfig::to_json() const {
     loc["resolvedCity"] = Value::make_str(location.resolved_city);
     loc["resolvedCountry"] = Value::make_str(location.resolved_country);
     loc["resolvedEpoch"] = Value::make_int(location.resolved_epoch);
+    loc["weatherProvider"] = Value::make_str(location.weather_provider);
+    loc["weatherRefreshMin"] = Value::make_int(location.weather_refresh_min);
     root["location"] = std::move(loc);
 
     Value in = Value::make_obj();
@@ -740,6 +746,8 @@ void DaemonConfig::from_json(const json::Value& v) {
         if (auto* x = loc->get("resolvedCity"); x && x->is_str()) location.resolved_city = x->as_str();
         if (auto* x = loc->get("resolvedCountry"); x && x->is_str()) location.resolved_country = x->as_str();
         if (auto* x = loc->get("resolvedEpoch"); x && x->is_num()) location.resolved_epoch = x->as_i64();
+        if (auto* x = loc->get("weatherProvider"); x && x->is_str()) location.weather_provider = x->as_str();
+        if (auto* x = loc->get("weatherRefreshMin"); x && x->is_num()) location.weather_refresh_min = x->as_int();
     }
 
     if (auto* in = v.get("input"); in && in->is_obj()) {

@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
@@ -34,7 +35,10 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -231,6 +235,18 @@ fun HomeAliceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            val weatherKind = if (state.weatherValid) {
+                                com.openstation.launcher.station.ScreensaverScenes.weatherIconKind(state.weatherCondition)
+                            } else {
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.CLOUD
+                            }
+                            val weatherIcon = when (weatherKind) {
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SUN -> Icons.Rounded.WbSunny
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.RAIN -> Icons.Rounded.WaterDrop
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.THUNDER -> Icons.Rounded.Thunderstorm
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SNOW -> Icons.Rounded.AcUnit
+                                else -> Icons.Rounded.Cloud
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
@@ -239,7 +255,7 @@ fun HomeAliceScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Cloud,
+                                    imageVector = weatherIcon,
                                     contentDescription = null,
                                     tint = palette.accent,
                                     modifier = Modifier.size(22.dp)

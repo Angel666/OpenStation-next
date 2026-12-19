@@ -140,24 +140,29 @@ fun ScreensaverModal(
         while (true) {
             nowMs = System.currentTimeMillis()
             val tNow = System.currentTimeMillis()
-            if (!LiveOrbState.weatherValid && tNow - lastWeatherFetchMs > 60_000L) {
+            val pollEveryMs = if (LiveOrbState.weatherValid) 15 * 60_000L else 60_000L
+            if (tNow - lastWeatherFetchMs > pollEveryMs) {
                 lastWeatherFetchMs = tNow
                 withContext(Dispatchers.IO) {
                     runCatching {
                         val conn = (URL("http://127.0.0.1:8080/api/weather/current").openConnection() as HttpURLConnection).apply {
                             connectTimeout = 1500
-                            readTimeout = 2000
+                            readTimeout = 4000
                         }
                         try {
                             if (conn.responseCode == 200) {
                                 val j = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                                 if (j.optBoolean("ok", false)) {
+                                    val temp = if (j.has("tempNum")) j.optInt("tempNum", 0) else j.optInt("temp", 0)
+                                    val cond = j.optString("conditionCode", "").ifBlank { j.optString("condition", "clear") }
+                                    val text = j.optString("conditionText", "").ifBlank { j.optString("condition", "") }
                                     LiveOrbState.updateWeather(
                                         valid = true,
-                                        temp = j.optInt("temp", 0),
-                                        cond = j.optString("condition", ""),
-                                        text = j.optString("conditionText", ""),
-                                        city = j.optString("city", "")
+                                        temp = temp,
+                                        cond = cond,
+                                        text = text,
+                                        city = j.optString("city", ""),
+                                        updatedEpoch = j.optLong("updatedEpoch", 0L)
                                     )
                                 }
                             }

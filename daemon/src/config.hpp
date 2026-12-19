@@ -102,6 +102,8 @@ struct LocationConfig {
     std::string resolved_city;
     std::string resolved_country;
     int64_t resolved_epoch = 0;
+    std::string weather_provider = "auto"; // auto, open_meteo, met_no, wttr
+    int weather_refresh_min = 30;          // 0 = off, otherwise refresh interval in minutes
 };
 
 struct InputConfig {

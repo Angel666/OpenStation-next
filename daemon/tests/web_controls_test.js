@@ -280,3 +280,13 @@ test("local reply voice and Gemini command reply selectors match routing mode", 
     assert.equal(nodes.astLiveCommandRow.hidden, true);
   }
 });
+
+test("weather settings map to location section and include provider and refresh interval", () => {
+  const secSrc = fragment("app.js", "function sectionForControlId(", "  // Bind ring mode");
+  const scope = {};
+  vm.runInNewContext(secSrc + "\nsectionForControlId", scope);
+  assert.equal(scope.sectionForControlId("locCity"), "location");
+  assert.equal(scope.sectionForControlId("locWeatherProvider"), "location");
+  assert.equal(scope.sectionForControlId("locWeatherRefreshMin"), "location");
+});
+

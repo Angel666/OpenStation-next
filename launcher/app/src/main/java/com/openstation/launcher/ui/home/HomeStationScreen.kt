@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
@@ -42,9 +43,12 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -556,11 +560,24 @@ fun HomeStationScreen(
                             cornerRadius = 15.dp,
                             contentPadding = PaddingValues(14.dp)
                         ) {
+                            val stationWeatherIcon = when (
+                                if (state.weatherValid) {
+                                    com.openstation.launcher.station.ScreensaverScenes.weatherIconKind(state.weatherCondition)
+                                } else {
+                                    com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.CLOUD
+                                }
+                            ) {
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SUN -> Icons.Rounded.WbSunny
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.RAIN -> Icons.Rounded.WaterDrop
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.THUNDER -> Icons.Rounded.Thunderstorm
+                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SNOW -> Icons.Rounded.AcUnit
+                                else -> Icons.Rounded.Cloud
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.Cloud, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                Icon(stationWeatherIcon, null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = "Погода $tempTxt",
                                     style = MaterialTheme.typography.labelLarge,

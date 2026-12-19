@@ -201,6 +201,7 @@ if(OPENSTATION_BUILD_TESTS)
         voice_gain_policy_test
         wake_word_policy_test
         wake_word_tokens_test
+        weather_policy_test
     )
     foreach(t IN LISTS OPENSTATION_HEADER_ONLY_TESTS)
         openstation_add_test(${t} tests/${t}.cpp)

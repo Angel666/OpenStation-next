@@ -29,6 +29,7 @@
 #include "net/zigbee_mqtt.hpp"
 #include "net/spotify_music.hpp"
 #include "net/timezone_db.hpp"
+#include "net/weather_policy.hpp"
 #include "net/web_tools.hpp"
 #include "ota/ota_health.hpp"
 #include "ota/ota_trial.hpp"
@@ -59,6 +60,7 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -1242,6 +1244,10 @@ int main(int argc, char** argv) {
         if (const auto* flc = cur->get("feelsLikeC")) flat["feelsLikeC"] = *flc;
         flat["conditionCode"] = json::Value::make_str(cond_code);
         flat["condition"] = json::Value::make_str(cond_str);
+        flat["conditionText"] = json::Value::make_str(cond_str);
+        flat["valid"] = json::Value::make_bool(true);
+        flat["temp"] = json::Value::make_int(temp_i);
+        flat["showOverlay"] = json::Value::make_bool(show_visuals);
         if (const auto* hm = cur->get("humidityPct")) flat["humidityPct"] = *hm;
         if (const auto* wm = cur->get("windMs")) flat["windMs"] = *wm;
         if (const auto* fc = w.get("forecast")) flat["forecast"] = *fc;
@@ -1255,17 +1261,81 @@ int main(int argc, char** argv) {
         }
         if (show_visuals) {
             leds.trigger_weather(temp_i, cond_code, 12000);
-            json::Value u = flat;
-            u["cmd"] = json::Value::make_str("weather_event");
-            u["durationMs"] = json::Value::make_int(15000);
-            send_udp_json(8086, u.dump(-1));
-            if (http.ws_client_count() > 0) {
-                json::Value ws_evt = json::Value::make_obj();
-                ws_evt["type"] = json::Value::make_str("weather_event");
-                ws_evt["data"] = flat;
-                http.broadcast_ws_text(ws_evt.dump(-1));
+        }
+        json::Value u = flat;
+        u["cmd"] = json::Value::make_str("weather_event");
+        u["durationMs"] = json::Value::make_int(15000);
+        send_udp_json(8086, u.dump(-1));
+        if (http.ws_client_count() > 0) {
+            json::Value ws_evt = json::Value::make_obj();
+            ws_evt["type"] = json::Value::make_str("weather_event");
+            ws_evt["data"] = flat;
+            http.broadcast_ws_text(ws_evt.dump(-1));
+        }
+    };
+
+    std::mutex weather_sync_mu;
+    std::condition_variable weather_sync_cv;
+    bool weather_sync_now = false;
+    auto notify_weather_refresh = [&]() {
+        {
+            std::lock_guard<std::mutex> lk(weather_sync_mu);
+            weather_sync_now = true;
+        }
+        weather_sync_cv.notify_all();
+    };
+    auto fetch_station_weather = [&](const std::string& city,
+                                     int days,
+                                     const std::string& provider_override,
+                                     bool show_visuals) -> json::Value {
+        std::string fb_city;
+        double fb_lat = 0.0, fb_lon = 0.0;
+        bool auto_det = true;
+        std::string cfg_provider = "auto";
+        bool save_blocked = false;
+        {
+            std::lock_guard<std::mutex> lk(cfg_mu);
+            auto_det = cfg.location.auto_detect;
+            cfg_provider = cfg.location.weather_provider;
+            save_blocked = cfg.save_blocked();
+            fb_city = !cfg.location.city.empty() ? cfg.location.city : cfg.location.resolved_city;
+            if (cfg.location.city.empty()) {
+                fb_lat = cfg.location.lat;
+                fb_lon = cfg.location.lon;
             }
         }
+        if (city.empty() && fb_city.empty() && fb_lat == 0.0 && fb_lon == 0.0 && auto_det) {
+            GeoLocationResult geo = detect_location_by_ip(&g_stop);
+            if (geo.ok) {
+                fb_city = geo.city;
+                fb_lat = geo.lat;
+                fb_lon = geo.lon;
+                if (!save_blocked) {
+                    DaemonConfig c;
+                    {
+                        std::lock_guard<std::mutex> lk(cfg_mu);
+                        cfg.location.resolved_city = geo.city;
+                        cfg.location.resolved_country = geo.country;
+                        cfg.location.resolved_epoch = static_cast<int64_t>(std::time(nullptr));
+                        if (cfg.location.city.empty()) {
+                            cfg.location.lat = geo.lat;
+                            cfg.location.lon = geo.lon;
+                        }
+                        cfg.sanitize_and_validate();
+                        c = cfg;
+                    }
+                    save_cfg(c);
+                    push_style_sync_to_launcher(c);
+                }
+            }
+        }
+        const std::string effective_provider =
+            !provider_override.empty() ? provider_override : cfg_provider;
+        json::Value wres = tool_get_weather(city, days, fb_lat, fb_lon, fb_city, &g_stop, effective_provider);
+        if (wres.get("ok") && wres.get("ok")->as_bool(false)) {
+            trigger_weather_visuals(wres, show_visuals);
+        }
+        return wres;
     };
 
     std::mutex config_apply_mu;
@@ -2009,6 +2079,62 @@ int main(int argc, char** argv) {
             }
             for (int i = 0; i < 30 && !g_stop.load(); ++i)
                 std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    });
+
+    std::thread weather_thread([&]() {
+        // Give network and geo_thread a brief moment to settle at startup.
+        {
+            std::unique_lock<std::mutex> lk(weather_sync_mu);
+            weather_sync_cv.wait_for(lk, std::chrono::seconds(3), [&]() {
+                return g_stop.load() || weather_sync_now;
+            });
+        }
+        int failed_attempts = 0;
+        while (!g_stop.load()) {
+            int refresh_min = 30;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mu);
+                refresh_min = cfg.location.weather_refresh_min;
+            }
+            bool manual_wake = false;
+            {
+                std::lock_guard<std::mutex> lk(weather_sync_mu);
+                manual_wake = weather_sync_now;
+                weather_sync_now = false;
+            }
+            if (refresh_min <= 0 && !manual_wake) {
+                std::unique_lock<std::mutex> lk(weather_sync_mu);
+                weather_sync_cv.wait_for(lk, std::chrono::seconds(5), [&]() {
+                    return g_stop.load() || weather_sync_now;
+                });
+                continue;
+            }
+            if (refresh_min <= 0) {
+                continue;
+            }
+
+            json::Value wres = fetch_station_weather("", 3, "", /*show_visuals=*/false);
+            if (g_stop.load()) break;
+
+            int wait_sec = refresh_min * 60;
+            if (wres.get("ok") && wres.get("ok")->as_bool(false)) {
+                failed_attempts = 0;
+                const std::string prov = wres.get("provider") ? wres.get("provider")->as_str("unknown") : "unknown";
+                const std::string city_s = wres.get("city") ? wres.get("city")->as_str("") : "";
+                LOGI("Weather", "Background refresh ok (%s, %s, next in %d min)", prov.c_str(), city_s.c_str(), refresh_min);
+            } else {
+                ++failed_attempts;
+                wait_sec = openstation::weather_refresh_retry_sec(failed_attempts, refresh_min);
+                const std::string err_s = wres.get("error") ? wres.get("error")->as_str("network error") : "network error";
+                LOGW("Weather", "Background refresh failed (%s); retrying in %ds", err_s.c_str(), wait_sec);
+            }
+
+            // Sleep in bounded slices? condition_variable wakes immediately on config change or shutdown.
+            std::unique_lock<std::mutex> lk(weather_sync_mu);
+            weather_sync_cv.wait_for(lk, std::chrono::seconds(wait_sec), [&]() {
+                return g_stop.load() || weather_sync_now;
+            });
         }
     });
 
@@ -2891,46 +3017,7 @@ int main(int argc, char** argv) {
         if (name == "get_weather") {
             std::string city = args.get("city") ? args.get("city")->as_str() : "";
             int days = args.get("days") ? args.get("days")->as_int(3) : 3;
-            std::string fb_city;
-            double fb_lat = 0.0, fb_lon = 0.0;
-            bool auto_det = true;
-            {
-                std::lock_guard<std::mutex> lk(cfg_mu);
-                auto_det = cfg.location.auto_detect;
-                fb_city = !cfg.location.city.empty() ? cfg.location.city : cfg.location.resolved_city;
-                if (cfg.location.city.empty()) {
-                    fb_lat = cfg.location.lat;
-                    fb_lon = cfg.location.lon;
-                }
-            }
-            if (city.empty() && fb_city.empty() && fb_lat == 0.0 && fb_lon == 0.0 && auto_det) {
-                GeoLocationResult geo = detect_location_by_ip(&g_stop);
-                if (geo.ok) {
-                    fb_city = geo.city;
-                    fb_lat = geo.lat;
-                    fb_lon = geo.lon;
-                    DaemonConfig c;
-                    {
-                        std::lock_guard<std::mutex> lk(cfg_mu);
-                        cfg.location.resolved_city = geo.city;
-                        cfg.location.resolved_country = geo.country;
-                        cfg.location.resolved_epoch = static_cast<int64_t>(std::time(nullptr));
-                        if (cfg.location.city.empty()) {
-                            cfg.location.lat = geo.lat;
-                            cfg.location.lon = geo.lon;
-                        }
-                        cfg.sanitize_and_validate();
-                        c = cfg;
-                    }
-                    save_cfg(c);
-                    push_style_sync_to_launcher(c);
-                }
-            }
-            Value wres = tool_get_weather(city, days, fb_lat, fb_lon, fb_city, &g_stop);
-            if (wres.get("ok") && wres.get("ok")->as_bool(false)) {
-                trigger_weather_visuals(wres, true);
-            }
-            return wres;
+            return fetch_station_weather(city, days, "", true);
         }
 
         if (name == "fetch_url") {
@@ -5703,6 +5790,7 @@ fi
                 }
                 std::lock_guard<std::mutex> apply_lk(config_apply_mu);
                 DaemonConfig c;
+                bool loc_changed = false;
                 {
                     std::lock_guard<std::mutex> lk(cfg_mu);
                     if (cfg.save_blocked()) {
@@ -5713,11 +5801,16 @@ fi
                         return HttpResponse::json("{\"error\":\"Активный профиль изменился. Обновите страницу.\"}",409);
                     const std::string prev_name = cfg.assistant.name;
                     const std::string prev_kws = cfg.assistant.kws_keywords;
+                    const LocationConfig prev_loc = cfg.location;
                     cfg.from_json(v);
                     if (cfg.assistant.name != prev_name && cfg.assistant.kws_keywords == prev_kws) {
                         cfg.assistant.kws_keywords = cfg.assistant.name;
                         cfg.sanitize_and_validate();
                     }
+                    loc_changed = (cfg.location.city != prev_loc.city ||
+                                   cfg.location.auto_detect != prev_loc.auto_detect ||
+                                   cfg.location.weather_provider != prev_loc.weather_provider ||
+                                   cfg.location.weather_refresh_min != prev_loc.weather_refresh_min);
                     c = cfg;
                 }
                 apply_hw_config(c, inputs.headphone_plugged());
@@ -5726,6 +5819,9 @@ fi
                     c = cfg;
                 }
                 save_cfg(c);
+                if (loc_changed) {
+                    notify_weather_refresh();
+                }
                 return HttpResponse::json(build_status_json().dump(-1));
             }
             if (req.method == "POST" && req.path == "/api/led/calibrate") {
@@ -6060,49 +6156,33 @@ fi
             }
             if (req.method == "GET" && req.path == "/api/weather") {
                 std::string city = url_decode_str(get_query_param(req.query, "city"));
+                std::string provider_override = url_decode_str(get_query_param(req.query, "provider"));
                 int days = 3;
                 std::string ds = get_query_param(req.query, "days");
                 if (!ds.empty()) days = std::clamp(atoi(ds.c_str()), 1, 3);
                 bool silent = (get_query_param(req.query, "silent") == "1");
-
-                std::string fb_city;
-                double fb_lat = 0.0, fb_lon = 0.0;
-                bool auto_det = true;
+                json::Value wres = fetch_station_weather(city, days, provider_override, !silent);
+                return HttpResponse::json(wres.dump(-1), (wres.get("ok") && wres.get("ok")->as_bool(false)) ? 200 : 502);
+            }
+            if (req.method == "GET" && req.path == "/api/weather/current") {
+                json::Value cached;
+                bool have_cached = false;
                 {
-                    std::lock_guard<std::mutex> lk(cfg_mu);
-                    auto_det = cfg.location.auto_detect;
-                    fb_city = !cfg.location.city.empty() ? cfg.location.city : cfg.location.resolved_city;
-                    if (cfg.location.city.empty()) {
-                        fb_lat = cfg.location.lat;
-                        fb_lon = cfg.location.lon;
+                    std::lock_guard<std::mutex> lk(last_weather_mu);
+                    if (has_last_weather) {
+                        cached = last_weather_json;
+                        have_cached = true;
                     }
                 }
-                if (city.empty() && fb_city.empty() && fb_lat == 0.0 && fb_lon == 0.0 && auto_det) {
-                    GeoLocationResult geo = detect_location_by_ip(&g_stop);
-                    if (geo.ok) {
-                        fb_city = geo.city;
-                        fb_lat = geo.lat;
-                        fb_lon = geo.lon;
-                        DaemonConfig c;
-                        {
-                            std::lock_guard<std::mutex> lk(cfg_mu);
-                            cfg.location.resolved_city = geo.city;
-                            cfg.location.resolved_country = geo.country;
-                            cfg.location.resolved_epoch = static_cast<int64_t>(std::time(nullptr));
-                            if (cfg.location.city.empty()) {
-                                cfg.location.lat = geo.lat;
-                                cfg.location.lon = geo.lon;
-                            }
-                            cfg.sanitize_and_validate();
-                            c = cfg;
-                        }
-                        save_cfg(c);
-                        push_style_sync_to_launcher(c);
-                    }
+                if (have_cached) {
+                    return HttpResponse::json(cached.dump(-1), 200);
                 }
-                json::Value wres = tool_get_weather(city, days, fb_lat, fb_lon, fb_city, &g_stop);
+                json::Value wres = fetch_station_weather("", 3, "", false);
                 if (wres.get("ok") && wres.get("ok")->as_bool(false)) {
-                    trigger_weather_visuals(wres, !silent);
+                    std::lock_guard<std::mutex> lk(last_weather_mu);
+                    if (has_last_weather) {
+                        return HttpResponse::json(last_weather_json.dump(-1), 200);
+                    }
                 }
                 return HttpResponse::json(wres.dump(-1), (wres.get("ok") && wres.get("ok")->as_bool(false)) ? 200 : 502);
             }
@@ -6129,6 +6209,9 @@ fi
                 }
                 save_cfg(c);
                 push_style_sync_to_launcher(c);
+                if (c.location.weather_refresh_min > 0) {
+                    notify_weather_refresh();
+                }
                 json::Value out = json::Value::make_obj();
                 out["ok"] = json::Value::make_bool(true);
                 out["city"] = json::Value::make_str(geo.city);
@@ -7809,6 +7892,15 @@ fi
             }
             push_eq_to_launcher(c_init);
             push_style_sync_to_launcher(c_init);
+            {
+                std::lock_guard<std::mutex> lk(last_weather_mu);
+                if (has_last_weather) {
+                    json::Value u = last_weather_json;
+                    u["cmd"] = json::Value::make_str("weather_event");
+                    u["showOverlay"] = json::Value::make_bool(false);
+                    send_udp_json(8086, u.dump(-1));
+                }
+            }
             plugins.sync_runtime_all();
             const bool first_push = !first_route_push_seen.exchange(true);
             push_hdmi_route_to_launcher(c_init.audio.output_route, volume_osd_pct.load(), !first_push && (c_init.audio.output_route == "hdmi"));
@@ -8063,6 +8155,8 @@ fi
     if (ensure_launcher_ble_perms.joinable()) ensure_launcher_ble_perms.join();
     if (geo_thread.joinable()) geo_thread.join();
     if (timezone_thread.joinable()) timezone_thread.join();
+    weather_sync_cv.notify_all();
+    if (weather_thread.joinable()) weather_thread.join();
     media_receivers.join();
     if (remove_test_tts.joinable()) remove_test_tts.join();
     if (remote_voice_thread.joinable()) remote_voice_thread.join();

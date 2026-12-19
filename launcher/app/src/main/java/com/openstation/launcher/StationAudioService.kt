@@ -825,13 +825,15 @@ class StationAudioService : Service() {
                     Log.i(TAG, "Synced styles: clock=$clk, vis=$vis, autoVis=$autoVis, ring=$ringMode, scr=$scrMode, name=$aName")
                 }
                 "weather_event" -> {
-                    val valid = obj.optBoolean("valid", false)
-                    val temp = obj.optInt("temp", 0)
-                    val cond = obj.optString("condition", "sunny")
-                    val text = obj.optString("conditionText", "")
+                    val valid = obj.optBoolean("ok", obj.optBoolean("valid", false))
+                    val temp = if (obj.has("tempNum")) obj.optInt("tempNum", 0) else obj.optInt("temp", 0)
+                    val cond = obj.optString("conditionCode", "").ifBlank { obj.optString("condition", "clear") }
+                    val text = obj.optString("conditionText", "").ifBlank { obj.optString("condition", "") }
                     val city = obj.optString("city", "")
-                    LiveOrbState.updateWeather(valid, temp, cond, text, city)
-                    if (valid) {
+                    val epoch = obj.optLong("updatedEpoch", 0L)
+                    val showOverlay = obj.optBoolean("showOverlay", true)
+                    LiveOrbState.updateWeather(valid, temp, cond, text, city, epoch)
+                    if (valid && showOverlay) {
                         MainActivity.showWeatherOverlay(temp, cond, text, city)
                     }
                 }

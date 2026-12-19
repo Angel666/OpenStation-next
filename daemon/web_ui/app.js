@@ -514,9 +514,15 @@
     }
 
     if (want("location") && $("locCity")) {
-      payload.location = {
+      const loc = {
         city: $("locCity").value.trim()
       };
+      if ($("locWeatherProvider")) loc.weatherProvider = $("locWeatherProvider").value || "auto";
+      if ($("locWeatherRefreshMin")) {
+        const rm = parseInt($("locWeatherRefreshMin").value, 10);
+        loc.weatherRefreshMin = Number.isFinite(rm) ? rm : 30;
+      }
+      payload.location = loc;
     }
 
     if (want("input") && ($("actShort") || $("rotaryInvert"))) {
@@ -1501,6 +1507,19 @@
         $("locCity").placeholder = cfg.location?.resolvedCity
           ? `Автоматически: ${cfg.location.resolvedCity}` : "Автоопределение по IP...";
       }
+      if ($("locWeatherProvider")) {
+        $("locWeatherProvider").value = cfg.location?.weatherProvider || "auto";
+      }
+      if ($("locWeatherRefreshMin")) {
+        $("locWeatherRefreshMin").value = String(cfg.location?.weatherRefreshMin ?? 30);
+      }
+      if ($("weatherTestResult") && d?.lastWeather?.ok && !$("weatherTestResult").dataset.manualTest) {
+        const lw = d.lastWeather;
+        const prov = lw.provider ? ` · ${lw.provider}` : "";
+        const place = [lw.city || "", lw.provider || ""].filter(Boolean).join(" · ");
+        const desc = `${lw.tempC ?? lw.tempNum ?? "?"}°C, ${lw.condition || "Ясно"}${place ? ` (${place})` : ""}`;
+        setSpriteText($("weatherTestResult"), "thermometer", desc);
+      }
 
       if ($("actShort")) $("actShort").value = cfg.input?.actionShort || "assistant";
       if ($("actLong")) $("actLong").value = cfg.input?.actionLong || "led_cycle";
@@ -1621,7 +1640,7 @@
     if (id.startsWith("ring")) return "ledRing";
     if (id.startsWith("scr") || id === "clockStyle" || id === "visualizerStyle" || id === "autoMusicVisualizer") return "ledScreen";
     if (id === "eqPreset" || id === "bassBoost" || id === "micSensitivity" || id === "captureMode" || id === "startupVolume" || id === "startupMaxVolume") return "audio";
-    if (id === "locCity") return "location";
+    if (id === "locCity" || id === "locWeatherProvider" || id === "locWeatherRefreshMin") return "location";
     if (id.startsWith("act") || id.startsWith("remote") || id.startsWith("rotary")) return "input";
     if (id.startsWith("ast")) return "assistant";
     if (id.startsWith("wyo")) return "wyoming";
@@ -2011,15 +2030,28 @@
     if ($("btnTestWeather")) {
       $("btnTestWeather").addEventListener("click", async () => {
         try {
-          const res = await api("/api/weather");
+          const qs = new URLSearchParams();
+          const c = $("locCity")?.value.trim();
+          const p = $("locWeatherProvider")?.value;
+          if (c) qs.set("city", c);
+          if (p) qs.set("provider", p);
+          const url = qs.toString() ? `/api/weather?${qs.toString()}` : "/api/weather";
+          const res = await api(url);
           const el = $("weatherTestResult");
           if (res && res.ok) {
             const cur = res.current || {};
-            const desc = `${cur.tempC ?? cur.tempNum ?? "?"}°C, ${cur.condition || "Ясно"} (${res.city || ""})`;
-            if (el) setSpriteText(el, "thermometer", desc);
+            const place = [res.city || "", res.provider || ""].filter(Boolean).join(" · ");
+            const desc = `${cur.tempC ?? cur.tempNum ?? "?"}°C, ${cur.condition || "Ясно"}${place ? ` (${place})` : ""}`;
+            if (el) {
+              el.dataset.manualTest = "1";
+              setSpriteText(el, "thermometer", desc);
+            }
             showToast(desc, false, "thermometer");
           } else {
-            if (el) el.textContent = "Погода недоступна";
+            if (el) {
+              el.dataset.manualTest = "1";
+              el.textContent = "Погода недоступна" + (res?.error ? `: ${res.error}` : "");
+            }
             showToast("Погода недоступна", true);
           }
         } catch (e) {
@@ -2043,7 +2075,7 @@
     "scrMode", "scrText", "scrColor", "scrAutoBri", "scrSleepClock", "scrTimerCountdown", "clockStyle", "visualizerStyle", "autoMusicVisualizer",
     "eqPreset", "captureMode", "startupVolume", "startupMaxVolume", "actShort", "actLong", "remoteShort", "remoteLong", "remoteDouble",
     "remoteLeftLong", "remoteRightLong", "remoteBackLong", "remotePlayDouble",
-    "rotaryInvert", "rotaryStep", "locCity",
+    "rotaryInvert", "rotaryStep", "locCity", "locWeatherProvider", "locWeatherRefreshMin",
     "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astLocalReplyVoice", "astLiveCommandReply", "astPcAddress", "astPcModel", "astVoice", "astModel",
     "astPrompt", "astWakeEn", "astChime", "astQuickCommands", "astSearch", "astEchoGuard", "astFreeBargeIn", "astQuietWhisper", "astSpeakerRecognition",
     "astFollowUp", "astMaxSess", "otaAutoCheck", "otaSyncBootanim", "otaRepo", "otaBranch"
