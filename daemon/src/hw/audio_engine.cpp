@@ -1652,6 +1652,27 @@ void AudioEngine::play_wake_chime() {
     play_pcm(pcm.data(), static_cast<size_t>(total), sr, 2, false, true);
 }
 
+void AudioEngine::play_confirm_chime() {
+    // Short, gentle confirmation ping (~110 ms @ 48 kHz)
+    const int sr = 48000;
+    const int total = sr * 110 / 1000;
+    std::vector<int16_t> pcm(static_cast<size_t>(total) * 2);
+    double phase = 0.0;
+    double harm = 0.0;
+    for (int i = 0; i < total; ++i) {
+        phase += 2.0 * kPi * 880.0 / sr;
+        harm += 2.0 * kPi * 1760.0 / sr;
+        const double t = static_cast<double>(i) / sr;
+        double env = std::exp(-t * 24.0);
+        if (i < 240) env *= i / 240.0;
+        else if (i > total - 480) env *= std::max(0.0, (total - i) / 480.0);
+        const int16_t v = static_cast<int16_t>((std::sin(phase) + 0.25 * std::sin(harm)) * env * 7500.0);
+        pcm[i * 2] = v;
+        pcm[i * 2 + 1] = v;
+    }
+    play_pcm(pcm.data(), static_cast<size_t>(total), sr, 2, false, true);
+}
+
 void AudioEngine::play_error_chime() {
     // Soft descending tone (~220 ms @ 48 kHz)
     const int sr = 48000;

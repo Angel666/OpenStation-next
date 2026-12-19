@@ -256,4 +256,25 @@ int main() {
         ac.from_json(patch);
         assert(ac.audio.capture_mode == "aaudio");
     }
+
+    // liveCommandReply defaults, valid values roundtrip, and invalid fallback to "voice".
+    {
+        DaemonConfig lcr;
+        assert(lcr.assistant.live_command_reply == "voice");
+        for (const char* mode : {"voice", "screen", "screen_chime", "silent"}) {
+            json::Value patch = json::Value::make_obj();
+            patch["assistant"]["liveCommandReply"] = json::Value::make_str(mode);
+            lcr.from_json(patch);
+            lcr.sanitize_and_validate();
+            assert(lcr.assistant.live_command_reply == mode);
+            json::Value dumped = lcr.to_json();
+            assert(dumped.get("assistant") && dumped.get("assistant")->get("liveCommandReply") &&
+                   dumped.get("assistant")->get("liveCommandReply")->as_str() == mode);
+        }
+        json::Value bad = json::Value::make_obj();
+        bad["assistant"]["liveCommandReply"] = json::Value::make_str("unknown_mode");
+        lcr.from_json(bad);
+        lcr.sanitize_and_validate();
+        assert(lcr.assistant.live_command_reply == "voice");
+    }
 }

@@ -143,5 +143,172 @@ int main() {
     assert(decide_local_reply_action("tts", false, false) == LocalReplyAction::SpeakTts);
     assert(decide_local_reply_action("tts", false, true) == LocalReplyAction::SpeakTts);
 
+    // Live command confirmation policy:
+    // - Info/query tools and unknown tools always classify as InfoOrChat.
+    {
+        json::Value empty_args = json::Value::make_obj();
+        for (const char* info_tool : {"get_weather", "web_search", "fetch_url", "http_request",
+                                      "ha_get_states", "zigbee_list_devices", "list_apps",
+                                      "system_info", "get_device_status", "check_safety_alerts",
+                                      "list_personas", "shell_exec", "adb_exec", "stop_assistant",
+                                      "unknown_custom_tool"}) {
+            assert(classify_live_tool(info_tool, empty_args) == LiveToolRole::InfoOrChat);
+        }
+
+        auto make_cmd = [](const char* cmd) {
+            json::Value v = json::Value::make_obj();
+            v["command"] = json::Value::make_str(cmd);
+            return v;
+        };
+
+        // adb_exec / shell_exec action commands must classify as Action so liveCommandReply works
+        // in agent mode (e.g. launching TV channels / movies / apps or pressing remote keys).
+        const char* action_cmds[] = {
+            "am start -a android.media.action.MEDIA_PLAY_FROM_SEARCH -p com.iptv.televizor -e android.media.extra.SEARCH_QUERY \"СТС\"",
+            "/system/bin/am force-stop com.iptv.televizor",
+            "am start -n com.google.android.youtube.tv/.MainActivity && sleep 1 && input keyevent 23",
+            "monkey -p com.netflix.ninja -c android.intent.category.LAUNCHER 1",
+            "settings put system screen_brightness 120",
+            "svc bluetooth enable",
+            "pm clear com.example.app"
+        };
+        for (const char* cmd : action_cmds) {
+            assert(classify_live_tool("adb_exec", make_cmd(cmd)) == LiveToolRole::Action);
+            assert(classify_live_tool("shell_exec", make_cmd(cmd)) == LiveToolRole::Action);
+        }
+        assert(classify_live_tool("adb_exec", make_cmd(
+                   "adb shell am start -n com.tv.torwall/.SearchMoviesActivity --es query \"Человек-паук новый день\"")) == LiveToolRole::Action);
+        assert(classify_live_tool("adb_exec", make_cmd(
+                   "adb -s localhost:5555 shell input keyevent 3")) == LiveToolRole::Action);
+
+        // Read-only / diagnostic adb_exec and shell_exec commands stay InfoOrChat so Gemini answers by voice.
+        const char* info_cmds[] = {
+            "dumpsys audio",
+            "adb shell settings list system",
+            "logcat -d -t 50",
+            "dumpsys audio | grep foo",
+            "ls -la /data",
+            "pm list packages -3",
+            "getprop ro.build.version.release",
+            "adb devices",
+            "adb shell",
+            "am start -n com.foo/.Bar && dumpsys activity top"
+        };
+        for (const char* cmd : info_cmds) {
+            assert(classify_live_tool("adb_exec", make_cmd(cmd)) == LiveToolRole::InfoOrChat);
+            assert(classify_live_tool("shell_exec", make_cmd(cmd)) == LiveToolRole::InfoOrChat);
+        }
+
+        assert(format_live_tool_summary(
+                   "adb_exec",
+                   make_cmd("am start -a android.media.action.MEDIA_PLAY_FROM_SEARCH -p com.iptv.televizor -e android.media.extra.SEARCH_QUERY \"СТС\""),
+                   json::Value::make_obj()) == "Запуск: СТС");
+        assert(format_live_tool_summary(
+                   "adb_exec",
+                   make_cmd("adb shell am start -n com.tv.torwall/.SearchMoviesActivity --es query \"Человек-паук новый день\""),
+                   json::Value::make_obj()) == "Запуск: Человек-паук новый день");
+        assert(format_live_tool_summary(
+                   "adb_exec",
+                   make_cmd("am start -n com.google.android.youtube.tv/.MainActivity"),
+                   json::Value::make_obj()) == "Запущено");
+        assert(format_live_tool_summary(
+                   "adb_exec",
+                   make_cmd("am force-stop com.iptv.televizor"),
+                   json::Value::make_obj()) == "Приложение закрыто");
+        assert(format_live_tool_summary(
+                   "shell_exec",
+                   make_cmd("input keyevent 3"),
+                   json::Value::make_obj()) == "Команда выполнена");
+        assert(format_live_tool_summary(
+                   "adb_exec",
+                   make_cmd("settings put system screen_brightness 120"),
+                   json::Value::make_obj()) == "Настройка применена");
+
+        json::Value list_args = json::Value::make_obj();
+        list_args["action"] = json::Value::make_str("list");
+        assert(classify_live_tool("manage_timer", list_args) == LiveToolRole::InfoOrChat);
+        assert(classify_live_tool("manage_timer", empty_args) == LiveToolRole::InfoOrChat);
+        assert(classify_live_tool("manage_apps", list_args) == LiveToolRole::InfoOrChat);
+        assert(classify_live_tool("manage_memory", list_args) == LiveToolRole::InfoOrChat);
+        assert(classify_live_tool("radio_control", list_args) == LiveToolRole::InfoOrChat);
+
+        json::Value search_args = json::Value::make_obj();
+        search_args["action"] = json::Value::make_str("search");
+        assert(classify_live_tool("radio_control", search_args) == LiveToolRole::InfoOrChat);
+
+        json::Value status_args = json::Value::make_obj();
+        status_args["action"] = json::Value::make_str("status");
+        assert(classify_live_tool("bluetooth_control", status_args) == LiveToolRole::InfoOrChat);
+        assert(classify_live_tool("plugin_dsp", status_args) == LiveToolRole::InfoOrChat);
+
+        json::Value restart_args = json::Value::make_obj();
+        restart_args["action"] = json::Value::make_str("restart_daemon");
+        assert(classify_live_tool("device_power", restart_args) == LiveToolRole::InfoOrChat);
+
+        assert(classify_live_tool("draw_led_icon", empty_args) == LiveToolRole::VisualDecorator);
+
+        json::Value set_args = json::Value::make_obj();
+        set_args["action"] = json::Value::make_str("set");
+        assert(classify_live_tool("manage_timer", set_args) == LiveToolRole::Action);
+        json::Value launch_args = json::Value::make_obj();
+        launch_args["action"] = json::Value::make_str("launch");
+        assert(classify_live_tool("manage_apps", launch_args) == LiveToolRole::Action);
+        json::Value play_args = json::Value::make_obj();
+        play_args["action"] = json::Value::make_str("play");
+        assert(classify_live_tool("radio_control", play_args) == LiveToolRole::Action);
+        json::Value wake_args = json::Value::make_obj();
+        wake_args["action"] = json::Value::make_str("screen_wake");
+        assert(classify_live_tool("device_power", wake_args) == LiveToolRole::Action);
+        for (const char* act_tool : {"set_volume", "set_eq_preset", "ha_call_service",
+                                     "zigbee_control", "launch_app", "music_control",
+                                     "tv_hdmi_cec", "remote_control"}) {
+            assert(classify_live_tool(act_tool, empty_args) == LiveToolRole::Action);
+        }
+    }
+
+    // Decision logic across routing modes, batch composition, and errors.
+    assert(decide_live_command_reply("screen", "live", false, true, true, false, true) == LiveCommandReplyAction::ScreenOnly);
+    assert(decide_live_command_reply("screen", "hybrid", false, true, true, false, true) == LiveCommandReplyAction::ScreenOnly);
+    assert(decide_live_command_reply("screen_chime", "live", false, true, true, false, true) == LiveCommandReplyAction::ScreenWithChime);
+    assert(decide_live_command_reply("screen_chime", "hybrid", false, true, true, false, true) == LiveCommandReplyAction::ScreenWithChime);
+    assert(decide_live_command_reply("silent", "live", false, true, true, false, true) == LiveCommandReplyAction::Silent);
+    assert(decide_live_command_reply("silent", "hybrid", false, true, true, false, true) == LiveCommandReplyAction::Silent);
+    assert(decide_live_command_reply("voice", "live", false, true, true, false, true) == LiveCommandReplyAction::SpeakVoice);
+    // Offline/pc/cloud or announcements or non-normal styles keep voice.
+    assert(decide_live_command_reply("silent", "offline", false, true, true, false, true) == LiveCommandReplyAction::SpeakVoice);
+    assert(decide_live_command_reply("silent", "live", true, true, true, false, true) == LiveCommandReplyAction::SpeakVoice);
+    assert(decide_live_command_reply("silent", "live", false, false, true, false, true) == LiveCommandReplyAction::SpeakVoice);
+    // Mixed info+action, info-only, or failed tool calls always speak.
+    assert(decide_live_command_reply("silent", "live", false, true, true, true, true) == LiveCommandReplyAction::SpeakVoice);
+    assert(decide_live_command_reply("silent", "live", false, true, false, true, true) == LiveCommandReplyAction::SpeakVoice);
+    assert(decide_live_command_reply("silent", "live", false, true, true, false, false) == LiveCommandReplyAction::SpeakVoice);
+
+    // Summary formatting & screen ownership checks.
+    {
+        json::Value vargs = json::Value::make_obj();
+        json::Value vres = json::Value::make_obj();
+        vres["volumePercent"] = json::Value::make_int(45);
+        assert(format_live_tool_summary("set_volume", vargs, vres) == "Громкость 45%");
+
+        json::Value targs = json::Value::make_obj();
+        targs["action"] = json::Value::make_str("set");
+        json::Value tres = json::Value::make_obj();
+        tres["seconds"] = json::Value::make_int(300);
+        assert(format_live_tool_summary("manage_timer", targs, tres) == "Таймер на 5 мин");
+
+        json::Value zargs = json::Value::make_obj();
+        zargs["device"] = json::Value::make_str("Лампа");
+        zargs["command"] = json::Value::make_str("on");
+        assert(format_live_tool_summary("zigbee_control", zargs, json::Value::make_obj()) == "Лампа вкл");
+
+        json::Value aargs = json::Value::make_obj();
+        aargs["app"] = json::Value::make_str("YouTube");
+        assert(format_live_tool_summary("launch_app", aargs, json::Value::make_obj()) == "YouTube");
+
+        assert(live_tool_owns_led_screen("show_screen_banner") == true);
+        assert(live_tool_owns_led_screen("set_led_screen") == true);
+        assert(live_tool_owns_led_screen("set_volume") == false);
+    }
+
     return 0;
 }

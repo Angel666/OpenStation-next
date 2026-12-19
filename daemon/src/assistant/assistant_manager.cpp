@@ -2671,6 +2671,14 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                 const auto* fcalls = tc->get("functionCalls");
                 if (fcalls && fcalls->is_arr()) {
                     json::Value fresps = json::Value::make_arr();
+                    bool explicit_silent = false;
+                    bool has_action = false;
+                    bool has_info = false;
+                    bool all_ok_no_reload = true;
+                    bool has_play_sound = false;
+                    bool batch_owns_screen = false;
+                    std::vector<std::string> action_summaries;
+
                     for (const auto& fc : fcalls->arr_val) {
                         std::string id = fc.get("id") ? fc.get("id")->as_str() : "";
                         std::string name = fc.get("name") ? fc.get("name")->as_str() : "";
@@ -2723,15 +2731,41 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                             }
                         }
                         if (const auto* sl = res.get("silent"); sl && sl->as_bool(false)) {
+                            explicit_silent = true;
                             silent_turn = true;
                             stop_after_turn = true;
-                            if (cb_.clear_playback) cb_.clear_playback();
                         }
                         if (const auto* rv = res.get("reloadVoice"); rv && rv->as_bool(false)) {
                             switch_voice_now = true;
                         }
                         if (const auto* rp = res.get("reloadPersona"); rp && rp->as_bool(false)) {
                             switch_persona_now = true;
+                        }
+
+                        const LiveToolRole role = classify_live_tool(name, args);
+                        if (role == LiveToolRole::Action) has_action = true;
+                        else if (role == LiveToolRole::InfoOrChat) has_info = true;
+
+                        const bool call_ok = res.get("ok") ? res.get("ok")->as_bool(true) : true;
+                        const bool auth_req = res.get("authRequired") && res.get("authRequired")->as_bool(false);
+                        const bool is_restart = (name == "device_power") && args.get("action") &&
+                                                args.get("action")->as_str() == "restart_daemon";
+                        if (!call_ok || auth_req || is_restart ||
+                            switch_voice_now || switch_persona_now || profile_switch) {
+                            all_ok_no_reload = false;
+                        }
+                        if (name == "play_sound" && call_ok) {
+                            has_play_sound = true;
+                        }
+                        if (live_tool_owns_led_screen(name)) {
+                            batch_owns_screen = true;
+                        }
+                        if (role == LiveToolRole::Action && call_ok) {
+                            std::string sum = format_live_tool_summary(name, args, res);
+                            if (!sum.empty() &&
+                                std::find(action_summaries.begin(), action_summaries.end(), sum) == action_summaries.end()) {
+                                action_summaries.push_back(std::move(sum));
+                            }
                         }
 
                         json::Value fr = json::Value::make_obj();
@@ -2755,8 +2789,49 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                         if (cb_.clear_playback) cb_.clear_playback();
                         return false;
                     }
-                    if (silent_turn && stop_after_turn) {
+                    if (explicit_silent && stop_after_turn) {
                         if (cb_.clear_playback) cb_.clear_playback();
+                        session_done = true;
+                        return false;
+                    }
+                    const LiveCommandReplyAction cmd_reply = decide_live_command_reply(
+                        cfg_snap.live_command_reply,
+                        cfg_snap.routing,
+                        announcement,
+                        style == SessionStyle::Normal,
+                        has_action,
+                        has_info,
+                        all_ok_no_reload);
+                    if (cmd_reply != LiveCommandReplyAction::SpeakVoice) {
+                        if (reply_started && !has_play_sound && cb_.clear_playback) {
+                            cb_.clear_playback();
+                        }
+                        if (cmd_reply == LiveCommandReplyAction::ScreenOnly ||
+                            cmd_reply == LiveCommandReplyAction::ScreenWithChime) {
+                            std::string summary;
+                            for (size_t i = 0; i < action_summaries.size(); ++i) {
+                                if (i > 0) summary += ", ";
+                                summary += action_summaries[i];
+                            }
+                            if (summary.empty()) summary = "Готово";
+                            {
+                                std::lock_guard<std::mutex> lk(hist_mu_);
+                                last_model_text_ = summary;
+                            }
+                            append_history("model", summary);
+                            emit_event("message", "model", summary);
+                            if (!batch_owns_screen && cb_.show_screen_text) {
+                                std::string line = summary;
+                                utf8_truncate(line, 100);
+                                cb_.show_screen_text(line, 0, 220, 235, 3500);
+                            }
+                            if (cmd_reply == LiveCommandReplyAction::ScreenWithChime &&
+                                !has_play_sound && cb_.play_confirm_chime) {
+                                cb_.play_confirm_chime();
+                            }
+                        }
+                        silent_turn = true;
+                        stop_after_turn = true;
                         session_done = true;
                         return false;
                     }

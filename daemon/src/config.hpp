@@ -128,6 +128,7 @@ struct AssistantConfig {
     // Transport remains independent from the Wyoming/off selector.
     std::string routing = "hybrid"; // hybrid, live, offline, pc, cloud
     std::string local_reply_voice = "screen"; // screen, clips, tts
+    std::string live_command_reply = "voice"; // voice, screen, screen_chime, silent
     std::string pc_address;
     std::string pc_model;
     std::string cloud_provider = "deepseek";

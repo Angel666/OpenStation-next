@@ -251,23 +251,32 @@ test("misc restore requires readable state and a matching active profile to skip
   assert.ok(miscBlockReason(mr));
 });
 
-test("local reply voice selector is hidden only in Gemini Live mode", () => {
+test("local reply voice and Gemini command reply selectors match routing mode", () => {
   const source = fragment("app.js", "function showRouting()", "let cloudEditing = false;");
   const nodes = {
     astRouting: { value: "hybrid" },
     astPcFields: { hidden: false },
     astCloudFields: { hidden: false },
     astLocalVoiceRow: { hidden: false },
+    astLiveCommandRow: { hidden: false },
     astRouteHint: { textContent: "" },
   };
   const scope = { $: id => nodes[id] };
   vm.runInNewContext(source + "\nshowRouting", scope);
+
   scope.showRouting();
   assert.equal(nodes.astLocalVoiceRow.hidden, false);
+  assert.equal(nodes.astLiveCommandRow.hidden, false);
+
   nodes.astRouting.value = "live";
   scope.showRouting();
   assert.equal(nodes.astLocalVoiceRow.hidden, true);
-  nodes.astRouting.value = "offline";
-  scope.showRouting();
-  assert.equal(nodes.astLocalVoiceRow.hidden, false);
+  assert.equal(nodes.astLiveCommandRow.hidden, false);
+
+  for (const mode of ["offline", "pc", "cloud"]) {
+    nodes.astRouting.value = mode;
+    scope.showRouting();
+    assert.equal(nodes.astLocalVoiceRow.hidden, false);
+    assert.equal(nodes.astLiveCommandRow.hidden, true);
+  }
 });

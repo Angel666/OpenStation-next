@@ -2777,6 +2777,9 @@ int main(int argc, char** argv) {
         if (ringing) audio.clear_playback_queue();
         audio.play_wake_chime();
     };
+    acb.play_confirm_chime = [&]() {
+        audio.play_confirm_chime();
+    };
     acb.play_error_chime = [&]() {
         audio.play_error_chime();
     };

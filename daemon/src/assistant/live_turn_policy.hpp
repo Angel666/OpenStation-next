@@ -1,12 +1,15 @@
 #pragma once
 
 #include "hw/voice_gain_policy.hpp"
+#include "utils/json_min.hpp"
 #include "utils/text.hpp"
 
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace openstation {
 
@@ -284,6 +287,526 @@ inline bool is_local_unclear_or_error_answer(std::string_view answer) {
            starts("Несколько устройств") ||
            starts("Устройство не поддерживает") ||
            starts("В профиле уже 25");
+}
+
+// Gemini action-command confirmation policy (applies to both "live" and "hybrid"):
+// - Info/query tools and ordinary chat MUST always keep Gemini's voice reply.
+// - VisualDecorator ("draw_led_icon") is neutral: Info+Icon stays spoken, Action+Icon follows policy.
+// - Successful Action-only batches follow `live_command_reply`:
+//     "voice" (default), "screen", "screen_chime", or "silent".
+enum class LiveToolRole { InfoOrChat, VisualDecorator, Action };
+enum class LiveCommandReplyAction { SpeakVoice, ScreenOnly, ScreenWithChime, Silent };
+
+namespace detail {
+
+inline std::string_view trim_policy_ws(std::string_view sv) {
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) {
+        sv.remove_prefix(1);
+    }
+    while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) {
+        sv.remove_suffix(1);
+    }
+    return sv;
+}
+
+inline bool starts_with_token(std::string_view s, std::string_view prefix) {
+    if (s.size() < prefix.size() || s.substr(0, prefix.size()) != prefix) return false;
+    return s.size() == prefix.size() || std::isspace(static_cast<unsigned char>(s[prefix.size()]));
+}
+
+inline std::string normalize_shell_or_adb_command(const std::string& tool_name, std::string_view raw) {
+    std::string_view sv = trim_policy_ws(raw);
+    if (sv.empty()) return {};
+
+    if (tool_name == "adb_exec") {
+        if (starts_with_token(sv, "adb")) {
+            sv = trim_policy_ws(sv.substr(3));
+            if (sv.size() >= 3 && sv.substr(0, 3) == "-s ") {
+                sv = trim_policy_ws(sv.substr(3));
+                size_t sp = 0;
+                while (sp < sv.size() && !std::isspace(static_cast<unsigned char>(sv[sp]))) ++sp;
+                sv = trim_policy_ws(sv.substr(sp));
+            } else if (sv.size() >= 3 && (sv.substr(0, 3) == "-d " || sv.substr(0, 3) == "-e ")) {
+                sv = trim_policy_ws(sv.substr(3));
+            }
+        }
+        if (sv == "devices" || sv == "devices -l" || sv == "shell") {
+            return {};
+        }
+        if (sv.size() >= 6 && sv.substr(0, 6) == "shell ") {
+            sv = trim_policy_ws(sv.substr(6));
+        } else if (sv.size() >= 8 && sv.substr(0, 8) == "install ") {
+            return "pm install " + std::string(trim_policy_ws(sv.substr(8)));
+        } else if (sv.size() >= 10 && sv.substr(0, 10) == "uninstall ") {
+            return "pm uninstall " + std::string(trim_policy_ws(sv.substr(10)));
+        }
+    }
+
+    return std::string(sv);
+}
+
+inline std::string_view strip_bin_prefix(std::string_view seg) {
+    seg = trim_policy_ws(seg);
+    for (std::string_view pfx : {"/system/bin/", "/vendor/bin/", "/system/xbin/"}) {
+        if (seg.size() > pfx.size() && seg.substr(0, pfx.size()) == pfx) {
+            seg = trim_policy_ws(seg.substr(pfx.size()));
+            break;
+        }
+    }
+    return seg;
+}
+
+// Splits a command line on unquoted `&&` or `;`, returning false if unquoted pipes
+// (`|` or `||`), backticks, or `$(` command substitutions are present.
+inline bool split_shell_action_segments(std::string_view cmd, std::vector<std::string_view>& out) {
+    out.clear();
+    bool in_single = false;
+    bool in_double = false;
+    size_t seg_start = 0;
+    for (size_t i = 0; i < cmd.size(); ++i) {
+        const char ch = cmd[i];
+        if (in_single) {
+            if (ch == '\'') in_single = false;
+            continue;
+        }
+        if (in_double) {
+            if (ch == '\\' && i + 1 < cmd.size()) {
+                ++i;
+            } else if (ch == '"') {
+                in_double = false;
+            }
+            continue;
+        }
+        if (ch == '\\' && i + 1 < cmd.size()) {
+            ++i;
+            continue;
+        }
+        if (ch == '\'') {
+            in_single = true;
+            continue;
+        }
+        if (ch == '"') {
+            in_double = true;
+            continue;
+        }
+        if (ch == '|' || ch == '`') {
+            return false;
+        }
+        if (ch == '$' && i + 1 < cmd.size() && cmd[i + 1] == '(') {
+            return false;
+        }
+        if (ch == ';') {
+            out.push_back(cmd.substr(seg_start, i - seg_start));
+            seg_start = i + 1;
+        } else if (ch == '&' && i + 1 < cmd.size() && cmd[i + 1] == '&') {
+            out.push_back(cmd.substr(seg_start, i - seg_start));
+            ++i;
+            seg_start = i + 1;
+        }
+    }
+    out.push_back(cmd.substr(seg_start));
+    return true;
+}
+
+enum class ShellSegmentKind { Empty, Sleep, Action, Other };
+
+inline ShellSegmentKind classify_shell_segment(std::string_view seg) {
+    seg = strip_bin_prefix(seg);
+    if (seg.empty()) return ShellSegmentKind::Empty;
+
+    for (std::string_view ro : {"dumpsys", "logcat", "getprop", "settings get", "settings list",
+                                 "pm list", "pm path", "pm dump", "am stack", "am get-",
+                                 "cat", "grep", "ps", "ls", "df", "free", "uptime", "id",
+                                 "whoami", "ip", "ifconfig", "ping", "curl", "top", "which"}) {
+        if (starts_with_token(seg, ro)) return ShellSegmentKind::Other;
+    }
+
+    if (starts_with_token(seg, "sleep")) {
+        return ShellSegmentKind::Sleep;
+    }
+
+    for (std::string_view act : {"am start", "am start-activity", "am startservice",
+                                  "am start-foreground-service", "am broadcast",
+                                  "am force-stop", "am kill", "am kill-all",
+                                  "monkey", "input",
+                                  "settings put", "settings delete",
+                                  "pm enable", "pm disable", "pm disable-user", "pm clear",
+                                  "pm grant", "pm revoke", "pm install", "pm uninstall",
+                                  "svc", "setprop",
+                                  "ime set", "ime enable", "ime disable"}) {
+        if (starts_with_token(seg, act)) return ShellSegmentKind::Action;
+    }
+
+    return ShellSegmentKind::Other;
+}
+
+inline bool is_shell_action_command(const std::string& tool_name, std::string_view raw_cmd) {
+    const std::string norm = normalize_shell_or_adb_command(tool_name, raw_cmd);
+    if (norm.empty()) return false;
+    std::vector<std::string_view> segs;
+    if (!split_shell_action_segments(norm, segs)) return false;
+    bool has_action = false;
+    for (std::string_view s : segs) {
+        const ShellSegmentKind kind = classify_shell_segment(s);
+        if (kind == ShellSegmentKind::Other) return false;
+        if (kind == ShellSegmentKind::Action) has_action = true;
+    }
+    return has_action;
+}
+
+inline std::string extract_am_query_value(std::string_view cmd) {
+    for (std::string_view flag : {"android.media.extra.SEARCH_QUERY", "SEARCH_QUERY",
+                                   "--es query", "-e query"}) {
+        size_t pos = cmd.find(flag);
+        while (pos != std::string_view::npos) {
+            const bool left_ok = (pos == 0) || std::isspace(static_cast<unsigned char>(cmd[pos - 1]));
+            const size_t after = pos + flag.size();
+            const bool right_ok = (after < cmd.size()) && std::isspace(static_cast<unsigned char>(cmd[after]));
+            if (left_ok && right_ok) {
+                std::string_view rest = trim_policy_ws(cmd.substr(after));
+                if (rest.empty()) break;
+                if (rest.front() == '"' || rest.front() == '\'') {
+                    const char quote = rest.front();
+                    std::string val;
+                    for (size_t i = 1; i < rest.size(); ++i) {
+                        if (rest[i] == '\\' && quote == '"' && i + 1 < rest.size()) {
+                            val.push_back(rest[++i]);
+                        } else if (rest[i] == quote) {
+                            return val;
+                        } else {
+                            val.push_back(rest[i]);
+                        }
+                    }
+                    if (!val.empty()) return val;
+                } else {
+                    size_t end = 0;
+                    while (end < rest.size() && !std::isspace(static_cast<unsigned char>(rest[end]))) ++end;
+                    return std::string(rest.substr(0, end));
+                }
+            }
+            pos = cmd.find(flag, pos + 1);
+        }
+    }
+    return {};
+}
+
+} // namespace detail
+
+inline LiveToolRole classify_live_tool(const std::string& name, const json::Value& args) {
+    auto arg_str = [&](const char* key, const char* def = "") -> std::string {
+        const auto* v = args.get(key);
+        return (v && v->is_str()) ? v->as_str() : std::string(def);
+    };
+
+    if (name == "draw_led_icon") {
+        return LiveToolRole::VisualDecorator;
+    }
+
+    if (name == "adb_exec" || name == "shell_exec") {
+        std::string cmd = arg_str("command");
+        if (cmd.empty()) cmd = arg_str("cmd");
+        return detail::is_shell_action_command(name, cmd)
+            ? LiveToolRole::Action : LiveToolRole::InfoOrChat;
+    }
+
+    if (name == "web_search" || name == "get_weather" || name == "fetch_url" || name == "http_request" ||
+        name == "get_device_status" || name == "system_info" ||
+        name == "ha_get_states" || name == "zigbee_list_devices" ||
+        name == "list_apps" || name == "check_safety_alerts" || name == "list_personas" ||
+        name == "stop_assistant") {
+        return LiveToolRole::InfoOrChat;
+    }
+
+    if (name == "manage_timer") {
+        const std::string act = arg_str("action", "list");
+        return (act.empty() || act == "list") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "manage_apps") {
+        const std::string act = arg_str("action", "list");
+        return (act.empty() || act == "list") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "manage_memory") {
+        const std::string act = arg_str("action", "list");
+        return (act.empty() || act == "list") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "bluetooth_control") {
+        const std::string act = arg_str("action", "discoverable");
+        return (act == "status") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "radio_control") {
+        const std::string act = arg_str("action", "play");
+        return (act == "list" || act == "search") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "plugin_dsp") {
+        const std::string act = arg_str("action", "");
+        return (act == "status" || act == "get") ? LiveToolRole::InfoOrChat : LiveToolRole::Action;
+    }
+    if (name == "device_power") {
+        const std::string act = arg_str("action", "");
+        return (act == "screen_wake" || act == "screen_sleep")
+            ? LiveToolRole::Action : LiveToolRole::InfoOrChat;
+    }
+
+    if (name == "set_volume" || name == "set_eq_preset" || name == "set_audio_route" ||
+        name == "set_mic_mute" || name == "set_mic_sensitivity" || name == "play_sound" ||
+        name == "set_led_ring" || name == "set_led_screen" || name == "show_screen_banner" ||
+        name == "set_styles" || name == "set_location" ||
+        name == "tv_hdmi_cec" || name == "remote_control" || name == "media_control" ||
+        name == "type_text" || name == "find_remote" || name == "setup_remote" ||
+        name == "music_control" || name == "launch_app" ||
+        name == "ha_call_service" || name == "zigbee_control" || name == "zigbee_permit_join" ||
+        name == "mqtt_publish" || name == "set_face_style" || name == "show_alert_visual" ||
+        name == "set_assistant_voice" || name == "set_assistant_name" || name == "switch_persona") {
+        return LiveToolRole::Action;
+    }
+
+    return LiveToolRole::InfoOrChat;
+}
+
+inline LiveCommandReplyAction decide_live_command_reply(const std::string& live_command_reply,
+                                                          const std::string& routing,
+                                                          bool announcement,
+                                                          bool normal_style,
+                                                          bool has_action,
+                                                          bool has_info,
+                                                          bool all_ok_no_reload) {
+    if (announcement || !normal_style) return LiveCommandReplyAction::SpeakVoice;
+    if (routing != "live" && routing != "hybrid") return LiveCommandReplyAction::SpeakVoice;
+    if (!has_action || has_info || !all_ok_no_reload) return LiveCommandReplyAction::SpeakVoice;
+    if (live_command_reply == "screen") return LiveCommandReplyAction::ScreenOnly;
+    if (live_command_reply == "screen_chime") return LiveCommandReplyAction::ScreenWithChime;
+    if (live_command_reply == "silent") return LiveCommandReplyAction::Silent;
+    return LiveCommandReplyAction::SpeakVoice;
+}
+
+inline bool live_tool_owns_led_screen(const std::string& name) {
+    return name == "show_screen_banner" || name == "set_led_screen" ||
+           name == "find_remote" || name == "setup_remote" ||
+           name == "set_assistant_name" || name == "set_face_style" ||
+           name == "show_alert_visual";
+}
+
+inline std::string format_live_tool_summary(const std::string& name,
+                                            const json::Value& args,
+                                            const json::Value& res) {
+    auto arg_str = [&](const char* key, const char* def = "") -> std::string {
+        const auto* v = args.get(key);
+        return (v && v->is_str()) ? v->as_str() : std::string(def);
+    };
+    auto res_str = [&](const char* key, const char* def = "") -> std::string {
+        const auto* v = res.get(key);
+        return (v && v->is_str()) ? v->as_str() : std::string(def);
+    };
+
+    if (name == "set_volume") {
+        if (res_str("action") == "mute") return "Звук выключен";
+        if (const auto* vp = res.get("volumePercent"); vp && vp->is_num()) {
+            return "Громкость " + std::to_string(vp->as_int()) + "%";
+        }
+        if (const auto* p = res.get("percent"); p && p->is_num()) {
+            return "Громкость " + std::to_string(p->as_int()) + "%";
+        }
+        return "Громкость обновлена";
+    }
+    if (name == "set_eq_preset") {
+        const std::string p = res_str("preset");
+        if (p == "balanced") return "Эквалайзер: Сбалансированный";
+        if (p == "flat") return "Эквалайзер: Ровный";
+        if (p == "bass_boost") return "Эквалайзер: Усиленный бас";
+        if (p == "vocal") return "Эквалайзер: Вокал";
+        if (p == "night") return "Эквалайзер: Ночной";
+        if (p == "rock") return "Эквалайзер: Рок";
+        if (p == "electronic") return "Эквалайзер: Электроника";
+        if (p == "custom") return "Эквалайзер: Свой";
+        return "Эквалайзер обновлён";
+    }
+    if (name == "set_audio_route") {
+        const std::string r = res_str("route");
+        if (r == "auto") return "Выход: Авто";
+        if (r == "speakers") return "Выход: Динамики";
+        if (r == "headphones") return "Выход: Наушники";
+        if (r == "both") return "Выход: Везде";
+        if (r == "hdmi") return "Выход: HDMI";
+        return "Выход обновлён";
+    }
+    if (name == "set_mic_mute") {
+        const bool muted = res.get("muted") ? res.get("muted")->as_bool(false) : false;
+        return muted ? "Микрофон выключен" : "Микрофон включён";
+    }
+    if (name == "set_mic_sensitivity") {
+        if (const auto* s = res.get("micSensitivity"); s && s->is_num()) {
+            return "Чувствительность " + std::to_string(s->as_int()) + "%";
+        }
+        return "Чувствительность обновлена";
+    }
+    if (name == "play_sound") return "Звуковой сигнал";
+    if (name == "set_led_ring") return "Подсветка обновлена";
+    if (name == "set_led_screen") return "Экран обновлён";
+    if (name == "show_screen_banner") return "Сообщение на экране";
+    if (name == "set_styles") return "Стиль обновлён";
+    if (name == "set_location") {
+        std::string city = res_str("city");
+        if (city.empty()) city = res_str("resolvedCity");
+        return city.empty() ? "Местоположение обновлено" : ("Город: " + city);
+    }
+    if (name == "manage_memory") {
+        const std::string act = arg_str("action", "add");
+        if (act == "delete") return "Удалено из памяти";
+        if (act == "clear") return "Память очищена";
+        return "Запомнила";
+    }
+    if (name == "manage_timer") {
+        const std::string act = arg_str("action", "list");
+        if (act == "set") {
+            const int sec = res.get("seconds") ? res.get("seconds")->as_int(0)
+                                               : (args.get("seconds") ? args.get("seconds")->as_int(0) : 0);
+            if (sec >= 3600 && sec % 3600 == 0) return "Таймер на " + std::to_string(sec / 3600) + " ч";
+            if (sec >= 3600) {
+                return "Таймер на " + std::to_string(sec / 3600) + " ч " + std::to_string((sec % 3600) / 60) + " мин";
+            }
+            if (sec >= 60 && sec % 60 == 0) return "Таймер на " + std::to_string(sec / 60) + " мин";
+            if (sec > 0) return "Таймер на " + std::to_string(sec) + " сек";
+            return "Таймер поставлен";
+        }
+        const int removed = res.get("removed") ? res.get("removed")->as_int(0) : 0;
+        const bool stopped_ring = res.get("stoppedRinging") && res.get("stoppedRinging")->as_bool(false);
+        if (stopped_ring && removed == 0) return "Сигнал остановлен";
+        return "Таймер остановлен";
+    }
+    if (name == "bluetooth_control") {
+        return res_str("status") == "disabled" ? "Bluetooth выключен" : "Bluetooth включён";
+    }
+    if (name == "tv_hdmi_cec") {
+        const std::string act = res_str("action", arg_str("action").c_str());
+        if (act == "wake") return "ТВ включён";
+        if (act == "standby") return "ТВ выключен";
+        if (act == "vol_up") return "ТВ громче";
+        if (act == "vol_down") return "ТВ тише";
+        if (act == "mute") return "ТВ без звука";
+        return "ТВ: готово";
+    }
+    if (name == "remote_control" || name == "media_control") {
+        const std::string act = arg_str("action");
+        if (act == "home") return "Главный экран";
+        if (act == "back") return "Назад";
+        if (act == "play_pause") return "Пауза / плей";
+        if (act == "next") return "Дальше";
+        if (act == "prev") return "Назад";
+        if (act == "power" || act == "sleep") return "Сон";
+        if (act == "wakeup") return "Пробуждение";
+        return "Пульт: готово";
+    }
+    if (name == "type_text") return "Текст введён";
+    if (name == "find_remote") return "Поиск пульта";
+    if (name == "setup_remote") return "Настройка пульта";
+    if (name == "device_power") {
+        const std::string act = arg_str("action");
+        if (act == "screen_sleep") return "Экран выключен";
+        if (act == "screen_wake") return "Экран включён";
+        return "Готово";
+    }
+    if (name == "music_control") {
+        const std::string act = res_str("action", arg_str("action").c_str());
+        if (act == "play_my_wave") return "Моя волна";
+        if (act == "play_liked") return "Мне нравится";
+        if (act == "play_query" || act == "queue_query") {
+            const std::string title = res_str("title");
+            if (!title.empty()) return "Музыка: " + title;
+            return "Музыка включена";
+        }
+        if (act == "pause") return "Пауза";
+        if (act == "stop") return "Стоп";
+        if (act == "play" || act == "play_pause") return "Воспроизведение";
+        if (act == "like") return "Лайк поставлен";
+        if (act == "dislike") return "Трек пропущен";
+        if (act == "shuffle" || act == "shuffle_on") return "Перемешивание";
+        if (act == "shuffle_off") return "По порядку";
+        if (act == "open") return "Яндекс Музыка";
+        return "Музыка: готово";
+    }
+    if (name == "radio_control") {
+        const std::string act = res_str("action", arg_str("action").c_str());
+        if (act == "pause" || act == "stop") return "Радио остановлено";
+        if (act == "open") return "Радио";
+        const std::string lbl = res_str("sourceLabel");
+        return lbl.empty() ? "Радио включено" : ("Радио: " + lbl);
+    }
+    if (name == "manage_apps" || name == "launch_app") {
+        const std::string act = arg_str("action");
+        if (name == "manage_apps" && act == "close") return "Приложение закрыто";
+        if (name == "manage_apps" && act == "open_url") return "Ссылка открыта";
+        const std::string lbl = res_str("label");
+        if (!lbl.empty()) return lbl;
+        const std::string app = arg_str("app");
+        return app.empty() ? "Приложение запущено" : app;
+    }
+    if (name == "ha_call_service") return "Умный дом: готово";
+    if (name == "zigbee_control") {
+        const std::string dev = arg_str("device");
+        const std::string cmd = arg_str("command");
+        if (!dev.empty()) {
+            if (cmd == "on") return dev + " вкл";
+            if (cmd == "off") return dev + " выкл";
+            return dev + ": готово";
+        }
+        return "Zigbee: готово";
+    }
+    if (name == "zigbee_permit_join") return "Поиск Zigbee";
+    if (name == "mqtt_publish") return "MQTT отправлено";
+    if (name == "plugin_dsp") {
+        const std::string p = res_str("preset");
+        return p.empty() ? "DSP обновлён" : ("DSP: " + p);
+    }
+    if (name == "set_face_style") return "Лицо обновлено";
+    if (name == "show_alert_visual") return "Индикация тревоги";
+    if (name == "adb_exec" || name == "shell_exec") {
+        std::string raw = arg_str("command");
+        if (raw.empty()) raw = arg_str("cmd");
+        if (raw.empty()) raw = res_str("command");
+        const std::string norm = detail::normalize_shell_or_adb_command(name, raw);
+        const std::string q = detail::extract_am_query_value(norm);
+        if (!q.empty()) return "Запуск: " + q;
+
+        std::vector<std::string_view> segs;
+        if (detail::split_shell_action_segments(norm, segs)) {
+            for (std::string_view seg : segs) {
+                seg = detail::strip_bin_prefix(seg);
+                if (seg.empty() || detail::starts_with_token(seg, "sleep")) continue;
+                if (detail::starts_with_token(seg, "am force-stop") ||
+                    detail::starts_with_token(seg, "am kill") ||
+                    detail::starts_with_token(seg, "am kill-all")) {
+                    return "Приложение закрыто";
+                }
+                if (detail::starts_with_token(seg, "am start") ||
+                    detail::starts_with_token(seg, "am start-activity") ||
+                    detail::starts_with_token(seg, "monkey")) {
+                    return "Запущено";
+                }
+                if (detail::starts_with_token(seg, "input")) {
+                    return "Команда выполнена";
+                }
+                if (detail::starts_with_token(seg, "settings put") ||
+                    detail::starts_with_token(seg, "settings delete") ||
+                    detail::starts_with_token(seg, "pm enable") ||
+                    detail::starts_with_token(seg, "pm disable") ||
+                    detail::starts_with_token(seg, "pm disable-user") ||
+                    detail::starts_with_token(seg, "pm clear") ||
+                    detail::starts_with_token(seg, "pm grant") ||
+                    detail::starts_with_token(seg, "pm revoke") ||
+                    detail::starts_with_token(seg, "pm install") ||
+                    detail::starts_with_token(seg, "pm uninstall") ||
+                    detail::starts_with_token(seg, "svc") ||
+                    detail::starts_with_token(seg, "setprop") ||
+                    detail::starts_with_token(seg, "ime set") ||
+                    detail::starts_with_token(seg, "ime enable") ||
+                    detail::starts_with_token(seg, "ime disable")) {
+                    return "Настройка применена";
+                }
+            }
+        }
+        return "Готово";
+    }
+    return "Готово";
 }
 
 } // namespace openstation

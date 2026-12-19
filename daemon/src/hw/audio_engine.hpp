@@ -60,6 +60,7 @@ public:
     void clear_playback_queue();
     void play_test_tone(int freq_hz = 440, int duration_ms = 700, bool sweep = false);
     void play_wake_chime();
+    void play_confirm_chime();
     void play_error_chime();
     void play_timer_alarm();
     void play_startup_chime();
