@@ -198,6 +198,7 @@ if(OPENSTATION_BUILD_TESTS)
         startup_volume_policy_test
         sntp_packet_test
         timezone_db_test
+        tv_video_stop_policy_test
         voice_gain_policy_test
         wake_word_policy_test
         wake_word_tokens_test

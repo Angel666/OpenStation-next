@@ -47,6 +47,7 @@
 #include "system/smart_home.hpp"
 #include "system/station_helpers.hpp"
 #include "system/tv_channels.hpp"
+#include "system/tv_video_stop_policy.hpp"
 #include "utils/json_min.hpp"
 #include "utils/logger.hpp"
 #include "web/http_ws_server.hpp"
@@ -753,6 +754,54 @@ int main(int argc, char** argv) {
             "-n", "com.openstation.launcher/.MainActivity",
             "--ez", "go_home", "true"
         });
+    };
+
+    auto stop_active_video_playback_only = [&]() -> std::vector<std::string> {
+        ShellResult audio_res = run_argv_with_timeout({"/system/bin/dumpsys", "audio"}, 2, 131072);
+        ShellResult media_res = run_argv_with_timeout({"/system/bin/dumpsys", "media_session"}, 2, 65536);
+        ShellResult win_res = run_argv_with_timeout({"/system/bin/dumpsys", "window", "windows"}, 2, 131072);
+
+        std::string fg_dump = (!win_res.timed_out && win_res.exit_code == 0) ? win_res.output : "";
+        if (openstation::parse_foreground_component(fg_dump).package.empty()) {
+            ShellResult act_res = run_argv_with_timeout({"/system/bin/dumpsys", "activity", "activities"}, 2, 131072);
+            if (!act_res.timed_out && act_res.exit_code == 0 && !act_res.output.empty()) {
+                fg_dump = std::move(act_res.output);
+            }
+        }
+
+        const openstation::VideoStopPlan plan = openstation::build_video_stop_plan(
+            (!audio_res.timed_out && audio_res.exit_code == 0) ? audio_res.output : "",
+            (!media_res.timed_out && media_res.exit_code == 0) ? media_res.output : "",
+            fg_dump);
+
+        if (plan.packages_to_stop.empty()) {
+            LOGI("Power", "TV standby: no active video playback to stop (fg=%s)",
+                 plan.foreground_package.empty() ? "-" : plan.foreground_package.c_str());
+            return {};
+        }
+
+        if (plan.go_home) {
+            trigger_go_home();
+            usleep(120000);
+        }
+
+        std::vector<std::string> stopped;
+        std::string stopped_list;
+        for (const std::string& pkg : plan.packages_to_stop) {
+            ShellResult sr = run_argv_with_timeout({"/system/bin/am", "force-stop", pkg}, 4, 512);
+            if (!stopped_list.empty()) stopped_list += ", ";
+            stopped_list += pkg;
+            if (!sr.timed_out && sr.exit_code == 0) {
+                stopped.push_back(pkg);
+            } else {
+                stopped_list += "(err)";
+            }
+        }
+        LOGI("Power", "TV standby: stopped video playback [%s] (fg=%s, go_home=%d)",
+             stopped_list.c_str(),
+             plan.foreground_package.empty() ? "-" : plan.foreground_package.c_str(),
+             plan.go_home ? 1 : 0);
+        return stopped;
     };
 
     repair_jtag_audio_conflict_if_needed();
@@ -3938,6 +3987,12 @@ int main(int argc, char** argv) {
             }
             exec_hdmi_cec_action(act);
             if (act == "wake") uinput.send_key(143); // KEY_WAKEUP
+            if (act == "standby") {
+                std::vector<std::string> stopped_video = stop_active_video_playback_only();
+                Value sv = Value::make_arr();
+                for (const auto& pkg : stopped_video) sv.push(Value::make_str(pkg));
+                res["stoppedVideo"] = std::move(sv);
+            }
             leds.trigger_task_icon("tv", 110, 210, 255, 4500);
             json::Value payload = json::Value::make_obj();
             payload["cmd"] = Value::make_str("cec");
@@ -7236,6 +7291,9 @@ fi
                     uinput.send_key(143); // KEY_WAKEUP
                 }
                 exec_hdmi_cec_action(act);
+                if (act == "standby") {
+                    stop_active_video_playback_only();
+                }
                 json::Value payload = json::Value::make_obj();
                 payload["cmd"] = json::Value::make_str("cec");
                 payload["action"] = json::Value::make_str(act);

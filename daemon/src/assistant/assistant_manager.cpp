@@ -1802,7 +1802,7 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
         p["action"] = make_enum_prop("HDMI-CEC TV command", {"wake", "standby", "vol_up", "vol_down", "mute"});
         decls.push(make_func_decl(
             "tv_hdmi_cec",
-            "Power on/off connected TV or control TV volume via HDMI-CEC.",
+            "Power on/off connected TV or control TV volume via HDMI-CEC. Action 'standby' turns off the TV and stops active video/TV playback while keeping music/radio audio playing.",
             std::move(p),
             {"action"},
             nb));
