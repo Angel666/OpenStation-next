@@ -886,9 +886,18 @@ void DaemonConfig::from_json(const json::Value& v) {
 }
 
 bool DaemonConfig::load() {
+    save_blocked_ = false;
+    errno = 0;
     FILE* fp = fopen(path.c_str(), "rb");
     if (!fp) {
-        LOGI("Config", "No existing config at %s, using defaults", path.c_str());
+        const int err = errno;
+        if (err == ENOENT) {
+            LOGI("Config", "No existing config at %s, using defaults", path.c_str());
+        } else {
+            save_blocked_ = true;
+            LOGE("Config", "Failed to open existing config %s (%s); blocking config writes to protect settings",
+                 path.c_str(), strerror(err));
+        }
         return false;
     }
     std::string data;
@@ -896,10 +905,20 @@ bool DaemonConfig::load() {
     while (size_t n = fread(buf, 1, sizeof(buf), fp)) {
         data.append(buf, n);
     }
+    const bool read_err = ferror(fp) != 0;
+    const int read_errno = errno;
     fclose(fp);
+    if (read_err) {
+        save_blocked_ = true;
+        LOGE("Config", "Failed to read %s (%s); blocking config writes to protect settings",
+             path.c_str(), strerror(read_errno));
+        return false;
+    }
     json::Value v;
-    if (!json::Parser::parse(data, v)) {
-        LOGW("Config", "Failed to parse %s, using defaults", path.c_str());
+    if (!json::Parser::parse(data, v) || !v.is_obj()) {
+        save_blocked_ = true;
+        LOGE("Config", "Failed to parse %s (size=%zu); blocking config writes to protect existing file",
+             path.c_str(), data.size());
         return false;
     }
     from_json(v);
@@ -929,6 +948,24 @@ bool DaemonConfig::load() {
 }
 
 bool DaemonConfig::save() const {
+    if (save_blocked_) {
+        LOGW("Config", "Refusing to overwrite %s after load failure", path.c_str());
+        return false;
+    }
+#ifndef _WIN32
+    struct stat existing_st {};
+    if (::stat(path.c_str(), &existing_st) == 0) {
+        if (::access(path.c_str(), R_OK | W_OK) != 0) {
+            LOGE("Config", "Refusing to overwrite %s: insufficient permissions (%s)",
+                 path.c_str(), strerror(errno));
+            return false;
+        }
+    } else if (errno != ENOENT) {
+        LOGE("Config", "Refusing to overwrite %s: stat failed (%s)",
+             path.c_str(), strerror(errno));
+        return false;
+    }
+#endif
     auto slash = path.find_last_of('/');
     if (slash != std::string::npos) {
         std::string dir = path.substr(0, slash);
@@ -940,6 +977,9 @@ bool DaemonConfig::save() const {
         LOGE("Config", "Failed to open %s for writing: %s", tmp.c_str(), strerror(errno));
         return false;
     }
+#ifndef _WIN32
+    (void)::fchmod(fileno(fp), 0600);
+#endif
     auto persisted = to_json();
     for (const auto& [name,prefs] : saved_listeners) {
         auto& p = persisted["savedListeners"][name];

@@ -1,6 +1,7 @@
 #include "assistant/local_commands.hpp"
 #include <cassert>
 #include <cstdio>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int main() {
@@ -97,4 +98,55 @@ int main() {
     assert(d.assistant.voice_name=="Kore");
     assert(d.change_listener("select","Общий") && d.change_listener("delete","Маша"));
     assert(!d.change_listener("select","Маша"));
+
+    // Config overwrite protection: malformed JSON or unreadable permissions must block save().
+    {
+        const std::string corrupt_path = "corrupt_cfg_test_" + std::to_string(getpid()) + ".json";
+        FILE* fp = std::fopen(corrupt_path.c_str(), "wb");
+        assert(fp != nullptr);
+        const char* raw = "{broken_json";
+        assert(std::fwrite(raw, 1, 12, fp) == 12);
+        std::fclose(fp);
+
+        DaemonConfig bad;
+        bad.path = corrupt_path;
+        assert(!bad.load());
+        assert(bad.save_blocked());
+        assert(!bad.save());
+
+        FILE* check = std::fopen(corrupt_path.c_str(), "rb");
+        assert(check != nullptr);
+        char buf[32]{};
+        size_t n = std::fread(buf, 1, sizeof(buf) - 1, check);
+        std::fclose(check);
+        std::remove(corrupt_path.c_str());
+        assert(std::string(buf, n) == raw);
+    }
+
+#ifndef _WIN32
+    if (geteuid() != 0) {
+        const std::string ro_path = "perm_cfg_test_" + std::to_string(getpid()) + ".json";
+        DaemonConfig seed;
+        seed.path = ro_path;
+        seed.assistant.gemini_api_key = "keep_me";
+        assert(seed.save());
+        assert(chmod(ro_path.c_str(), 0000) == 0);
+
+        DaemonConfig unpriv;
+        unpriv.path = ro_path;
+        assert(!unpriv.load());
+        assert(unpriv.save_blocked());
+        assert(!unpriv.save());
+
+        DaemonConfig blind;
+        blind.path = ro_path;
+        assert(!blind.save());
+
+        chmod(ro_path.c_str(), 0600);
+        DaemonConfig verify;
+        verify.path = ro_path;
+        assert(verify.load() && verify.assistant.gemini_api_key == "keep_me");
+        std::remove(ro_path.c_str());
+    }
+#endif
 }

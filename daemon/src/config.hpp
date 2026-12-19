@@ -252,6 +252,12 @@ struct DaemonConfig {
     void sanitize_and_validate();
     bool load();
     bool save() const;
+    bool save_blocked() const { return save_blocked_; }
+
+private:
+    // Armed when an existing config file fails to open (non-ENOENT) or parse,
+    // preventing background tasks or defaults from overwriting user settings.
+    bool save_blocked_ = false;
 };
 
 } // namespace openstation

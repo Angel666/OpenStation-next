@@ -341,7 +341,7 @@ int main(int argc, char** argv) {
         }
         if (saved) write_text_file_atomic(kVqeInputMigratedPath, "1\n");
     }
-    if (!file_exists_plain(kSmartProxyMigratedPath)) {
+    if (!cfg.save_blocked() && !file_exists_plain(kSmartProxyMigratedPath)) {
         bool saved = true;
         if (cfg.assistant.gemini_proxy_host == "ai-pool.comss.one") {
             cfg.assistant.gemini_proxy_host = "smart-auto";
@@ -350,7 +350,7 @@ int main(int argc, char** argv) {
         }
         if (saved) write_text_file_atomic(kSmartProxyMigratedPath, "1\n");
     }
-    if (!file_exists_plain(kVoiceTimeoutMigratedPath)) {
+    if (!cfg.save_blocked() && !file_exists_plain(kVoiceTimeoutMigratedPath)) {
         bool saved = true;
         if (cfg.assistant.follow_up_sec == 8) {
             cfg.assistant.follow_up_sec = 4;
@@ -368,13 +368,14 @@ int main(int argc, char** argv) {
         }
         if (saved) write_text_file_atomic(kWakePreRollMigratedPath, "1\n");
     }
-    if (!file_exists_plain(kStockAgentMigratedPath)) {
+    if (!cfg.save_blocked() && !file_exists_plain(kStockAgentMigratedPath)) {
+        bool saved = true;
         if (!cfg.assistant.agent_mode) {
             cfg.assistant.agent_mode = true;
-            cfg.save();
+            saved = cfg.save();
             LOGI("Main", "Activated stock ADB Agent mode (agent_mode=true) for v%s", kFirmwareVersion);
         }
-        write_text_file_atomic(kStockAgentMigratedPath, std::string(kFirmwareVersion) + "\n");
+        if (saved) write_text_file_atomic(kStockAgentMigratedPath, std::string(kFirmwareVersion) + "\n");
     }
     {
         const std::string prev_booted_fw = read_first_line(kLastBootedFwPath);
@@ -1925,6 +1926,7 @@ int main(int argc, char** argv) {
         bool need_geo = false;
         {
             std::lock_guard<std::mutex> lk(cfg_mu);
+            if (cfg.save_blocked()) return;
             int64_t age = static_cast<int64_t>(std::time(nullptr)) - cfg.location.resolved_epoch;
             need_geo = cfg.location.auto_detect &&
                        (cfg.location.resolved_city.empty() || age < 0 || age > 21600);
@@ -5700,6 +5702,9 @@ fi
                 DaemonConfig c;
                 {
                     std::lock_guard<std::mutex> lk(cfg_mu);
+                    if (cfg.save_blocked()) {
+                        return HttpResponse::json("{\"error\":\"Конфигурация защищена от перезаписи после ошибки чтения\"}", 503);
+                    }
                     if (const auto* a=v.get("assistant"); a && a->get("listener") &&
                         a->get("listener")->as_str()!=cfg.assistant.listener)
                         return HttpResponse::json("{\"error\":\"Активный профиль изменился. Обновите страницу.\"}",409);
