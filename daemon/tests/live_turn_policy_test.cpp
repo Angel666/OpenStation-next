@@ -125,5 +125,23 @@ int main() {
     assert(chime_gate.feed(140.0f, 50.0f, false, true, true, false) == BargeInGate::Result::Pass);
     assert(should_update_live_voice_ms(140.0f, 50.0f, false) == true);
 
+    // Local reply feedback policy: "screen" shows text silently on normal commands,
+    // plays an alert chime on unclear/error phrases, while "clips"/"tts" select audio mode.
+    assert(is_local_unclear_or_error_answer("Не расслышала команду.") == true);
+    assert(is_local_unclear_or_error_answer("Локально доступны громкость, таймеры, музыка с колонки, заметки и устройства Zigbee.") == true);
+    assert(is_local_unclear_or_error_answer("Уточните длительность таймера.") == true);
+    assert(is_local_unclear_or_error_answer("Таймер на 5 мин") == false);
+    assert(is_local_unclear_or_error_answer("Громкость 35%") == false);
+    assert(is_local_unclear_or_error_answer("Нет таймеров") == false);
+
+    assert(decide_local_reply_action("screen", true, true) == LocalReplyAction::ScreenOnly);
+    assert(decide_local_reply_action("screen", false, false) == LocalReplyAction::ScreenOnly);
+    assert(decide_local_reply_action("screen", false, true) == LocalReplyAction::ScreenWithAlertChime);
+    assert(decide_local_reply_action("", false, true) == LocalReplyAction::ScreenWithAlertChime);
+    assert(decide_local_reply_action("clips", false, false) == LocalReplyAction::SpeakClips);
+    assert(decide_local_reply_action("clips", true, false) == LocalReplyAction::ScreenOnly);
+    assert(decide_local_reply_action("tts", false, false) == LocalReplyAction::SpeakTts);
+    assert(decide_local_reply_action("tts", false, true) == LocalReplyAction::SpeakTts);
+
     return 0;
 }

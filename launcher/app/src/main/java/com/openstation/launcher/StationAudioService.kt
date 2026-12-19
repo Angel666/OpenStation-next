@@ -786,7 +786,12 @@ class StationAudioService : Service() {
                 "panel" -> panel.request(obj,socket,packet.address,packet.port)
                 "local_library" -> musicPlayer.playLocalLibrary(obj.optString("query", ""))
                 "local_say" -> handler.post {
-                    if (running) localSpeech.say(obj.optLong("id"),obj.optString("text"),obj.optBoolean("pc"))
+                    if (running) localSpeech.say(
+                        obj.optLong("id"),
+                        obj.optString("text"),
+                        obj.optBoolean("pc"),
+                        obj.optBoolean("tts", true)
+                    )
                 }
                 "local_silence" -> handler.post { if (running) localSpeech.stop() }
                 "remote_voice_start" -> remoteVoiceCapture?.start()

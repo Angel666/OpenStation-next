@@ -2735,11 +2735,12 @@ int main(int argc, char** argv) {
             default: return {};
         }
     };
-    acb.speak_local = [&](uint64_t id,const std::string& answer,bool pc) {
+    acb.speak_local = [&](uint64_t id,const std::string& answer,bool pc,bool allow_tts) {
         if (steady_ms_now() >= speech_ready_until.load() || !is_udp_port_bound(8086)) return false;
         json::Value msg=json::Value::make_obj();
         msg["cmd"]=json::Value::make_str("local_say");
         msg["pc"]=json::Value::make_bool(pc);
+        msg["tts"]=json::Value::make_bool(allow_tts);
         msg["id"]=json::Value::make_int(id);
         auto short_text=answer;
         utf8_truncate(short_text,1300);

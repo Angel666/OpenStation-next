@@ -248,4 +248,42 @@ inline bool should_allow_wake_interrupt(bool active_reply_state, bool vqe_input)
     return active_reply_state && vqe_input;
 }
 
+// Local-turn feedback policy (hybrid / offline / pc / cloud):
+// - "screen": show text on the LED screen and chat without TTS voice; play a
+//   short chime only when the local utterance was unclear or failed.
+// - "clips": show text on the LED screen and play pre-recorded short audio clips
+//   without invoking Android TextToSpeech.
+// - "tts": allow Android offline TextToSpeech (falling back to clips if absent).
+enum class LocalReplyAction { ScreenOnly, ScreenWithAlertChime, SpeakClips, SpeakTts };
+
+inline LocalReplyAction decide_local_reply_action(const std::string& local_reply_voice,
+                                                  bool is_done_only,
+                                                  bool is_unclear_or_error) {
+    if (is_done_only) return LocalReplyAction::ScreenOnly;
+    if (local_reply_voice == "clips") return LocalReplyAction::SpeakClips;
+    if (local_reply_voice == "tts") return LocalReplyAction::SpeakTts;
+    return is_unclear_or_error ? LocalReplyAction::ScreenWithAlertChime : LocalReplyAction::ScreenOnly;
+}
+
+inline bool is_local_unclear_or_error_answer(std::string_view answer) {
+    auto starts = [&](std::string_view prefix) {
+        return answer.size() >= prefix.size() && answer.substr(0, prefix.size()) == prefix;
+    };
+    return answer.empty() ||
+           starts("Не расслышала") ||
+           starts("Локальное распознавание") ||
+           starts("Локально доступны") ||
+           starts("Эта команда требует интернета") ||
+           starts("Уточните ") ||
+           starts("Назовите громкость") ||
+           starts("Продиктуйте ") ||
+           starts("Нет такого") ||
+           starts("Нужен лаунчер") ||
+           starts("Лаунчер недоступен") ||
+           starts("Не удалось ") ||
+           starts("Несколько устройств") ||
+           starts("Устройство не поддерживает") ||
+           starts("В профиле уже 25");
+}
+
 } // namespace openstation

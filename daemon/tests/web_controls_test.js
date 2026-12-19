@@ -250,3 +250,24 @@ test("misc restore requires readable state and a matching active profile to skip
   scope.state.ota.awaitingBoot=true;
   assert.ok(miscBlockReason(mr));
 });
+
+test("local reply voice selector is hidden only in Gemini Live mode", () => {
+  const source = fragment("app.js", "function showRouting()", "let cloudEditing = false;");
+  const nodes = {
+    astRouting: { value: "hybrid" },
+    astPcFields: { hidden: false },
+    astCloudFields: { hidden: false },
+    astLocalVoiceRow: { hidden: false },
+    astRouteHint: { textContent: "" },
+  };
+  const scope = { $: id => nodes[id] };
+  vm.runInNewContext(source + "\nshowRouting", scope);
+  scope.showRouting();
+  assert.equal(nodes.astLocalVoiceRow.hidden, false);
+  nodes.astRouting.value = "live";
+  scope.showRouting();
+  assert.equal(nodes.astLocalVoiceRow.hidden, true);
+  nodes.astRouting.value = "offline";
+  scope.showRouting();
+  assert.equal(nodes.astLocalVoiceRow.hidden, false);
+});

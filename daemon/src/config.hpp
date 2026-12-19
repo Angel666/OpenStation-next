@@ -127,6 +127,7 @@ struct AssistantConfig {
     std::string gemini_model = "gemini-3.8-live";
     // Transport remains independent from the Wyoming/off selector.
     std::string routing = "hybrid"; // hybrid, live, offline, pc, cloud
+    std::string local_reply_voice = "screen"; // screen, clips, tts
     std::string pc_address;
     std::string pc_model;
     std::string cloud_provider = "deepseek";

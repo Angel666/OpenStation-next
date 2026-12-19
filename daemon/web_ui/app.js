@@ -68,6 +68,7 @@
     const mode = $("astRouting").value;
     $("astPcFields").hidden = mode !== "pc";
     $("astCloudFields").hidden = mode !== "cloud";
+    if ($("astLocalVoiceRow")) $("astLocalVoiceRow").hidden = mode === "live";
     $("astRouteHint").textContent = ({
       hybrid: "Команды выполняет станция. Для остальных вопросов Gemini получает текст и контекст ассистента, включая заметки. Без ключа доступны только местные команды.",
       offline: "Распознавание и команды работают на станции. Запросы в Gemini и на ПК отключены.",
@@ -545,6 +546,7 @@
       if (newGeminiKey) ast.geminiApiKey = newGeminiKey;
       if ($("astMode")) ast.mode = $("astMode").value;
       ast.routing = $("astRouting").value;
+      if ($("astLocalReplyVoice")) ast.localReplyVoice = $("astLocalReplyVoice").value;
       ast.pcAddress = $("astPcAddress").value.trim();
       ast.pcModel = $("astPcModel").value.trim();
       ast.listener = $("listenerPick").value || "Общий";
@@ -1369,8 +1371,9 @@
       if (populateInputs || (!saveTimer && !configPushInFlight && !dirtySections.size && !switchingListener)) {
         syncProfiles(c);
         syncCloud(c);
-        if (populateInputs || !["astPcAddress", "astPcModel"].includes(document.activeElement?.id)) {
+        if (populateInputs || !["astPcAddress", "astPcModel", "astLocalReplyVoice"].includes(document.activeElement?.id)) {
           $("astRouting").value = c.routing || "hybrid";
+          if ($("astLocalReplyVoice")) $("astLocalReplyVoice").value = c.localReplyVoice || "screen";
           $("astPcAddress").value = c.pcAddress || "";
           $("astPcModel").value = c.pcModel || "";
           showRouting();
@@ -2038,7 +2041,7 @@
     "eqPreset", "captureMode", "startupVolume", "startupMaxVolume", "actShort", "actLong", "remoteShort", "remoteLong", "remoteDouble",
     "remoteLeftLong", "remoteRightLong", "remoteBackLong", "remotePlayDouble",
     "rotaryInvert", "rotaryStep", "locCity",
-    "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astPcAddress", "astPcModel", "astVoice", "astModel",
+    "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astLocalReplyVoice", "astPcAddress", "astPcModel", "astVoice", "astModel",
     "astPrompt", "astWakeEn", "astChime", "astQuickCommands", "astSearch", "astEchoGuard", "astFreeBargeIn", "astQuietWhisper", "astSpeakerRecognition",
     "astFollowUp", "astMaxSess", "otaAutoCheck", "otaSyncBootanim", "otaRepo", "otaBranch"
   ].forEach((id) => {

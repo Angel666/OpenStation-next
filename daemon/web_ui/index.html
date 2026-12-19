@@ -599,6 +599,17 @@
               </select>
             </div>
             <p class="hint" id="astRouteHint"></p>
+            <div id="astLocalVoiceRow">
+              <div class="form-row">
+                <label for="astLocalReplyVoice">Озвучка локальных ответов</label>
+                <select id="astLocalReplyVoice">
+                  <option value="screen">Только экран (+ сигнал при ошибке)</option>
+                  <option value="clips">Короткие звуки (без синтезатора)</option>
+                  <option value="tts">Синтезатор речи (если доступен)</option>
+                </select>
+              </div>
+              <p class="hint">Как станция отвечает на локальные команды без аудиопотока Gemini. В режиме «Только экран» ответ показывается на экране и в чате, а при непонятной фразе звучит короткий сигнал.</p>
+            </div>
             <div id="astPcFields" hidden>
               <div class="form-row">
                 <label for="astPcAddress">Адрес ПК и порт</label>

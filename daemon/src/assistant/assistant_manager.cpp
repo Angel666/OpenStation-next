@@ -2258,19 +2258,36 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
             append_history("model",answer);
             emit_event("message","model",answer);
         }
+        const bool is_done_only = (answer == "Готово");
+        const bool is_unclear = !service && !is_done_only &&
+                                is_local_unclear_or_error_answer(answer);
         if (cb_.show_screen_text) {
             auto line=answer;
             utf8_truncate(line,100);
-            cb_.show_screen_text(line,0,220,235,3500);
+            if (is_unclear) cb_.show_screen_text(line,255,180,64,3800);
+            else cb_.show_screen_text(line,0,220,235,3500);
         }
-        if (answer=="Готово" || !cb_.speak_local) return true;
+        const auto reply_action = decide_local_reply_action(cfg.local_reply_voice, is_done_only, is_unclear);
+        if (reply_action == LocalReplyAction::ScreenOnly) return true;
+        if (reply_action == LocalReplyAction::ScreenWithAlertChime) {
+            if (cb_.play_error_chime) cb_.play_error_chime();
+            return true;
+        }
+        if (!cb_.speak_local) {
+            if (is_unclear && cb_.play_error_chime) cb_.play_error_chime();
+            return true;
+        }
         set_state(AssistantState::Speaking);
         const uint64_t id=sid*8+turn+1;
-        if (cb_.speak_local(id,answer,cfg.routing=="pc" || cfg.routing=="cloud")) {
+        const bool allow_tts = (reply_action == LocalReplyAction::SpeakTts);
+        const bool started = cb_.speak_local(id,answer,cfg.routing=="pc" || cfg.routing=="cloud", allow_tts);
+        if (started) {
             std::unique_lock<std::mutex> lk(tx_mu_);
             tx_cv_.wait_for(lk,std::chrono::seconds(40),[&] {
                 return !running_ || session_abort_ || speech_done_==id || state_==AssistantState::Listening;
             });
+        } else if (is_unclear && cb_.play_error_chime) {
+            cb_.play_error_chime();
         }
         if (speech_done_!=id && cb_.clear_playback) cb_.clear_playback();
         if (service || session_abort_ || !running_ || state_!=AssistantState::Listening) return true;

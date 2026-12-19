@@ -275,6 +275,7 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_play_double, "next", true, false);
 
     if (!is_one_of(assistant.routing, {"live","hybrid","offline","pc","cloud"})) assistant.routing = "offline";
+    if (!is_one_of(assistant.local_reply_voice, {"screen", "clips", "tts"})) assistant.local_reply_voice = "screen";
     utf8_truncate(assistant.pc_address, 40);
     utf8_truncate(assistant.pc_model, 128);
     utf8_truncate(assistant.cloud_model, 128);
@@ -515,6 +516,7 @@ json::Value DaemonConfig::to_json() const {
     ast["enabled"] = Value::make_bool(assistant.enabled);
     ast["mode"] = Value::make_str(assistant.mode);
     ast["routing"] = Value::make_str(assistant.routing);
+    ast["localReplyVoice"] = Value::make_str(assistant.local_reply_voice);
     ast["pcAddress"] = Value::make_str(assistant.pc_address);
     ast["pcModel"] = Value::make_str(assistant.pc_model);
     ast["cloudProvider"] = Value::make_str(assistant.cloud_provider);
@@ -755,6 +757,7 @@ void DaemonConfig::from_json(const json::Value& v) {
     if (auto* ast = v.get("assistant"); ast && ast->is_obj()) {
         if (auto* x = ast->get("enabled"); x && x->is_bool()) assistant.enabled = x->as_bool();
         if (auto* x = ast->get("routing"); x && x->is_str()) assistant.routing = x->as_str();
+        if (auto* x = ast->get("localReplyVoice"); x && x->is_str()) assistant.local_reply_voice = x->as_str();
         if (auto* x = ast->get("pcAddress"); x && x->is_str()) assistant.pc_address = x->as_str();
         if (auto* x = ast->get("pcModel"); x && x->is_str()) assistant.pc_model = x->as_str();
         const auto old_endpoint = cloud_chat::endpoint(assistant.cloud_provider, assistant.cloud_workspace);

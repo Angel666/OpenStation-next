@@ -38,7 +38,7 @@ struct AssistantCallbacks {
     std::function<void()> clear_playback;
     std::function<void(const QuickAction&)> quick_command;
     std::function<std::string(const local_voice::Intent&)> local_command;
-    std::function<bool(uint64_t, const std::string&, bool)> speak_local;
+    std::function<bool(uint64_t, const std::string&, bool, bool)> speak_local;
     std::function<void()> stop_remote_capture;
     std::function<bool()> is_playback_or_tail_active;
     std::function<bool()> is_alarm_ringing;

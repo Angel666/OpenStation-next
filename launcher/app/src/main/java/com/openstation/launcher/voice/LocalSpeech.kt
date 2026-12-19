@@ -25,12 +25,13 @@ internal class LocalSpeech(private val context: Context) {
     private var isPc = false
     private val timeout = Runnable { fallback(current) }
 
-    fun say(id: Long, text: String, pc: Boolean) {
+    fun say(id: Long, text: String, pc: Boolean, allowTts: Boolean = true) {
         if (closed || id <= 0) return
         stop()
         current = id
         phrase = text
         isPc = pc
+        if (!allowTts) return fallback(id)
         if (ready) return speak(id)
         val service = android.content.Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
         if (context.packageManager.queryIntentServices(service, 0).isEmpty()) return fallback(id)
