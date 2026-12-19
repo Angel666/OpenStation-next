@@ -52,16 +52,93 @@ data class OpenStationPalette(
 val LocalOpenStationPalette = staticCompositionLocalOf { OpenStationPalette() }
 
 fun paletteForTheme(themeId: String): OpenStationPalette {
-    val found = LiquidGlassKit.THEMES.firstOrNull { it.id == themeId } ?: LiquidGlassKit.THEMES.first()
-    val accent = runCatching { Color(android.graphics.Color.parseColor(found.secondaryHex)) }
-        .getOrElse { Color(0xFF60A5FA) }
-    val secondary = runCatching { Color(android.graphics.Color.parseColor(found.highlightHex)) }
-        .getOrElse { Color(0xFF93C5FD) }
-    return OpenStationPalette(
-        themeId = found.id,
-        accent = accent,
-        secondaryAccent = secondary
-    )
+    val resolvedId = LiquidGlassKit.THEMES.firstOrNull { it.id == themeId }?.id ?: "obsidian_gold"
+    return when (resolvedId) {
+        "abyssal_cyan" -> OpenStationPalette(
+            themeId = "abyssal_cyan",
+            background = Color(0xFF070E17),
+            surface1 = Color(0xFF0E1826),
+            surface2 = Color(0xFF152336),
+            surface3 = Color(0xFF1D2F47),
+            border = Color(0xFF273E5C),
+            focusBorder = Color(0xFFF0F9FF),
+            accent = Color(0xFF22D3EE),
+            secondaryAccent = Color(0xFF7DD3FC),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFA7C0D8),
+            textMuted = Color(0xFF6B85A0)
+        )
+        "nebula_violet" -> OpenStationPalette(
+            themeId = "nebula_violet",
+            background = Color(0xFF0C0917),
+            surface1 = Color(0xFF151127),
+            surface2 = Color(0xFF1F1938),
+            surface3 = Color(0xFF2A224A),
+            border = Color(0xFF372D5E),
+            focusBorder = Color(0xFFF5F3FF),
+            accent = Color(0xFFA78BFA),
+            secondaryAccent = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFB8B0D4),
+            textMuted = Color(0xFF7B729C)
+        )
+        "liquid_mercury" -> OpenStationPalette(
+            themeId = "liquid_mercury",
+            background = Color(0xFF0B0C0F),
+            surface1 = Color(0xFF14161B),
+            surface2 = Color(0xFF1D2027),
+            surface3 = Color(0xFF272B34),
+            border = Color(0xFF343945),
+            focusBorder = Color(0xFFFFFFFF),
+            accent = Color(0xFFCBD5E1),
+            secondaryAccent = Color(0xFF94A3B8),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFB4BCC8),
+            textMuted = Color(0xFF747C8A)
+        )
+        "solar_amber" -> OpenStationPalette(
+            themeId = "solar_amber",
+            background = Color(0xFF110D0A),
+            surface1 = Color(0xFF1A1410),
+            surface2 = Color(0xFF251D17),
+            surface3 = Color(0xFF31261E),
+            border = Color(0xFF42342A),
+            focusBorder = Color(0xFFFFFBEB),
+            accent = Color(0xFFE5B96F),
+            secondaryAccent = Color(0xFFF59E0B),
+            textPrimary = Color(0xFFFAF6F0),
+            textSecondary = Color(0xFFC8B9A6),
+            textMuted = Color(0xFF8B7B69)
+        )
+        "deep_emerald" -> OpenStationPalette(
+            themeId = "deep_emerald",
+            background = Color(0xFF07110E),
+            surface1 = Color(0xFF0E1C17),
+            surface2 = Color(0xFF152922),
+            surface3 = Color(0xFF1D372E),
+            border = Color(0xFF284A3E),
+            focusBorder = Color(0xFFECFDF5),
+            accent = Color(0xFF34D399),
+            secondaryAccent = Color(0xFF2DD4BF),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFA7C7BA),
+            textMuted = Color(0xFF6A8C7E)
+        )
+        else -> OpenStationPalette(
+            themeId = "obsidian_gold",
+            background = Color(0xFF0B0D12),
+            surface1 = Color(0xFF131722),
+            surface2 = Color(0xFF1B2130),
+            surface3 = Color(0xFF242C3F),
+            border = Color(0xFF2E374D),
+            focusBorder = Color(0xFFF8FAFC),
+            accent = Color(0xFF60A5FA),
+            secondaryAccent = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFFA8B3C7),
+            textMuted = Color(0xFF6E7B91)
+        )
+    }
 }
 
 private val OpenStationTypography = Typography(

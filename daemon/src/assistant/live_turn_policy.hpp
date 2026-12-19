@@ -320,6 +320,64 @@ inline bool is_local_unclear_or_error_answer(std::string_view answer) {
            starts("В профиле уже 25");
 }
 
+enum class LocalCaptureEnd {
+    Continue,
+    TerminalIntent,
+    VadSilence,
+    TextStable,
+    NoSpeech,
+    MaxDuration
+};
+
+struct LocalCaptureEndInput {
+    int64_t now_ms = 0;
+    int64_t loop_start_ms = 0;
+    int64_t listen_start_ms = 0;
+    int64_t last_word_ms = 0;
+    int64_t last_text_change_ms = 0;
+    bool saw_command = false;
+    bool terminal_intent = false;
+};
+
+inline LocalCaptureEnd decide_local_capture_end(const LocalCaptureEndInput& in) {
+    if (in.terminal_intent && in.last_text_change_ms > 0 &&
+        in.now_ms - in.last_text_change_ms >= 380 &&
+        in.now_ms - in.loop_start_ms >= 420) {
+        return LocalCaptureEnd::TerminalIntent;
+    }
+    const int64_t min_vad_listen_ms = in.saw_command ? 750 : 1800;
+    if (in.last_word_ms > 0 &&
+        in.now_ms - in.last_word_ms >= 550 &&
+        in.now_ms - in.listen_start_ms >= min_vad_listen_ms) {
+        return LocalCaptureEnd::VadSilence;
+    }
+    if (in.saw_command && in.last_text_change_ms > 0 &&
+        in.now_ms - in.last_text_change_ms >= 1100 &&
+        in.now_ms - in.listen_start_ms >= 900) {
+        return LocalCaptureEnd::TextStable;
+    }
+    if (in.last_word_ms <= 0 && !in.saw_command &&
+        in.now_ms - in.listen_start_ms >= 3200) {
+        return LocalCaptureEnd::NoSpeech;
+    }
+    if (in.now_ms - in.loop_start_ms >= 9500) {
+        return LocalCaptureEnd::MaxDuration;
+    }
+    return LocalCaptureEnd::Continue;
+}
+
+inline const char* local_capture_end_name(LocalCaptureEnd end) {
+    switch (end) {
+        case LocalCaptureEnd::TerminalIntent: return "terminal_intent";
+        case LocalCaptureEnd::VadSilence: return "vad_silence";
+        case LocalCaptureEnd::TextStable: return "text_stable";
+        case LocalCaptureEnd::NoSpeech: return "no_speech";
+        case LocalCaptureEnd::MaxDuration: return "max_duration";
+        case LocalCaptureEnd::Continue:
+        default: return "continue";
+    }
+}
+
 // Gemini action-command confirmation policy (applies to both "live" and "hybrid"):
 // - Info/query tools and ordinary chat MUST always keep Gemini's voice reply.
 // - VisualDecorator ("draw_led_icon") is neutral: Info+Icon stays spoken, Action+Icon follows policy.

@@ -1,0 +1,78 @@
+# Дневник разработки форка `Angel666/OpenStation-next`
+
+Этот файл ведётся как живая шпаргалка по форку: здесь фиксируются ключевые архитектурные решения, внесённые изменения, особенности тестового стенда и правила, чтобы в любой новой сессии можно было сразу восстановить контекст.
+
+---
+
+## 1. Паспорт стенда и репозитория
+
+- **Форк:** `Angel666/OpenStation-next`, ветка `main` (базируется на апстриме `Olegu621/OPENSTATION`, база `v1.6.76` / `OpenStationMax`).
+- **Корень репозитория:** `D:\OPENSTATION\OPENSTATION-main` (лаунчер в `D:\OPENSTATION\OPENSTATION-main\launcher`).
+- **Тестовое устройство:** Яндекс Станция Макс (`yandexstation_2`), ADB по сети `192.168.1.134:5555`.
+- **Ключевые пути на устройстве:**
+  - Демон: `/data/local/openstation/openstationd`
+  - Конфиг: `/data/local/openstation/openstation.json`
+  - Логи: `/data/local/openstation/openstationd.log` (и транскрипты)
+  - Лаунчер: `com.openstation.launcher` (`/data/app/...` или `firmware/OpenStationLauncher.apk`)
+- **Артефакты в `firmware/`:**
+  - `firmware/openstationd` (ARM64 `aarch64-linux-android28`, stripped перед коммитом/деплоем)
+  - `firmware/OpenStationLauncher.apk`
+  - `firmware/manifest.json`
+- **Сборка:**
+  - `daemon`: CMake + Android NDK (`r27c` / `aarch64`), хост-тесты собираются отдельным CMake build-деревом и прогоняются на хосте/устройстве.
+  - `launcher`: Gradle (`./gradlew testDebugUnitTest`, `./gradlew assembleRelease` / `assembleDebug`).
+
+---
+
+## 2. Хронология изменений форка
+
+### Ранее выполненные коммиты (из истории `main`)
+- `9208b0f` — Компактные квадратные карточки ТВ-каналов в лаунчере и пересборка firmware.
+- `bfe0f8b` / `12a0008` — Перевод Яндекс Музыки на Media3 ExoPlayer, увеличение запаса DSP headroom, буферизация стриминг-прокси, повышение приоритета потоков audio HAL.
+- `b6ee8bc` — Устранение обрезания начала команды после срабатывания wake-word.
+- `9b8699e` — Выбор голоса локальных ответов (`local_reply_voice`: `screen` / `clips` / `tts`) и короткий звуковой сигнал ошибки при нераспознанной команде.
+- `aa8a5ca` — Защита `openstation.json` от перезаписи при ошибках чтения/парсинга или нехватке прав (`save_blocked()`).
+- `96ed183` — Политика голосового подтверждения команд Gemini (`live` и `hybrid`).
+- `8de792b` — Фоновое обновление погоды, выбор провайдера (`auto` / `open_meteo`) и синхронизация с ТВ-лаунчером.
+- `320b687` — Улучшенный непрерывный захват фразы после wake-word в режимах `hybrid` и `live` (pre-roll буфер, обрезка склеенного wake-префикса в `local_commands.hpp`).
+- `d146619` — Плагин оповещений (`alerts_plugin`): ограничение повторов и режим только кольца LED между оповещениями для не-погодного города.
+- `946cccc` — Усиление порогов Sherpa KWS, валидация таймингов токенов, ползунок порога в Web UI и циклическое/ограниченное по размеру логирование распознанной речи и ответов.
+- `1d0348a` — **Селективная остановка видео при выключении ТВ (`tv_video_stop_policy.hpp`)**: при команде *«Алиса, выключи телевизор»* (`tv_hdmi_cec(action="standby")` и `POST /api/remote/cec`) выключается ТВ и принудительно останавливается только активный видеоконтент (YouTube/SmartTube, онлайн-кинотеатры, браузеры, IPTV и т.д.), а музыка и аудиоплееры (`OpenStationMusic`, `OpenStationRadio`, Spotify, Bluetooth A2DP и др.) продолжают играть.
+
+### Текущая сессия (`2026-12-20`)
+1. **Единый селективный стоп видео для `QuickCommand::VideoStop` (`daemon/src/main.cpp`):**
+   - Быстрая команда *«останови видео»* (`QuickCommand::VideoStop`) переведена с глобального `uinput.send_android_action("stop")` (который мог попадать в `OpenStationMusic`) на `stop_active_video_playback_only()`.
+2. **Локальные голосовые команды управления ТВ и быстрый отклик (`local_commands.hpp`, `live_turn_policy.hpp`, `offline_asr.hpp/cpp`, `assistant_manager.cpp`, `station_helpers.cpp`, `main.cpp`):**
+   - Добавлены `Kind::TvOn` и `Kind::TvOff` в `local_voice::parse` (*«включи/выключи/отключи/вруби/выруби телевизор | тв | телек | телик | экран телевизора»*, с защитой от обрыва окончания `"телевизо"`).
+   - Команды намеренно добавлены именно в `local_commands.hpp` (работают с wake-word, кнопкой пульта и в режимах `hybrid` / `offline` / `pc` / `cloud`), а **не** в безактивационный `quick_commands.hpp`, чтобы исключить ложное выключение ТВ из речи в фильмах.
+   - Устранена 5–24 сек задержка локального захвата речи (`capture_local`):
+     - Введена политика раннего завершения `decide_local_capture_end` (`live_turn_policy.hpp`) и `is_terminal_local_intent` (`local_commands.hpp`): однозначные завершённые команды (`TvOn`, `TvOff`, `Time`, `Remaining`, `CancelTimer`, беспараметрические `Media`) завершаются через 380 мс стабильного ASR-текста без 0.8s нулевого tail (`finish(skip_tail=true)`), даже если звук работающего ТВ держит RMS выше порога тишины.
+     - Добавлен `text_stable` (1100 мс) для обычных фраз при шуме ТВ, снижен `no_speech` (3200 мс) и потолок `max_duration` (9500 мс), добавлено логирование `LocalASR timing: open=... loop=... finish=... end=...`.
+     - В `OfflineAsr` добавлен `PriorityGuard`: фоновый `quick_command_worker_` немедленно уступает `mutex_` при запуске wake-сессии.
+     - Устранено голодание планировщика CFS в `capture_local` (`assistant_manager.cpp`) и синхронизирована многопоточность ASR:
+       - `OfflineAsr` переведён на `num_threads = 1` (вместо 2), чтобы вся нагрузка декодера шла в одном потоке без лишнего пробуждения пула ORT и футекс-ожидания;
+       - в `capture_local` добавлен RAII `ScopedThreadNice(-15)` (выше лаунчера/кодеков `-10`, ниже audio HAL `-19` и `surfaceflinger` `-20`), что сократило время декодирования чанка `accept()` на живом устройстве во время видео/трансляции экрана с **5.6–7.6 с** до **~360–370 мс** (`finish()` с **2.9–6.3 с** до **~400 мс**), убрало переполнения `tx_pcm_` и потерю фразы после wake-word (`raw='алиса', cmd=''`);
+       - исправлен учёт времени немедленного wake-chime (`initial_chime_ms`), окно подавления эха chime расширено с `220` до `650 мс`, а в `decide_local_capture_end` при `!saw_command` минимальный порог `VadSilence` повышен до `1800 мс`, чтобы эхо приветственного сигнала (~565 мс через AAudio) не обрывало прослушивание до начала команды.
+     - `exec_hdmi_cec_action` защищён внутренним мьютексом и при `Kind::TvOn`/`Kind::TvOff` запускается в фоне (без ~1.7 с блокировки ответа и `stop_active_video_playback_only()`).
+   - Обновлены тесты в `daemon/tests/local_commands_test.cpp` и `daemon/tests/live_turn_policy_test.cpp`.
+3. **Полноценные цветовые поверхности для всех 6 тем ТВ (`launcher/.../ui/theme/OpenStationTvTheme.kt`):**
+   - В `paletteForTheme(themeId)` для каждой темы (`obsidian_gold`, `abyssal_cyan`, `nebula_violet`, `liquid_mercury`, `solar_amber`, `deep_emerald`) заданы собственные согласованные `background`, `surface1..3`, `border`, `focusBorder`, `accent`, `secondaryAccent`, `textSecondary`, `textMuted` вместо общих сланцевых поверхностей.
+   - Убран вызов `android.graphics.Color.parseColor` в пользу явных Compose `Color` с проверенным контрастом (включая `solar_amber`, где раньше был тёмно-кирпичный акцент со слабым контрастом).
+   - Добавлен unit-тест `launcher/app/src/test/java/com/openstation/launcher/ui/theme/OpenStationTvThemeTest.kt`.
+
+---
+
+## 3. Важные правила и особенности архитектуры
+
+- **Музыка vs Видео при выключении ТВ:** любые действия по остановке видео должны идти через `build_video_stop_plan(...)` (`tv_video_stop_policy.hpp`) и `stop_active_video_playback_only()` в `main.cpp`, чтобы не убивать `OpenStationMusic`, `OpenStationRadio`, Spotify и BT A2DP.
+- **Фоновые/быстрые команды vs Wake-команды:** не добавлять опасные команды (`выключи телевизор`, питание) в `kQuickPhrases` (`quick_commands.hpp`), чтобы они не срабатывали без wake-word от случайного разговора или звука из ТВ.
+- **OpenStationPalette:** `OpenStationTvTheme` поставляет `LocalOpenStationPalette` для всех TV Compose экранов и оверлеев; в `TvActionButton(Primary)` текст на кнопке тёмный (`0xFF07111F`), поэтому `accent` в любой теме обязан оставаться достаточно светлым.
+
+---
+
+## 4. Открытые идеи / бэклог улучшений форка
+
+- Отвязать оставшиеся хардкоды апстрима `Olegu621` (установщик HA в `local_home_assistant.cpp`, AirPlay/Spotify в `media_receivers.cpp`, каталог маркета в `MarketModels.kt`) с переводом на форк/конфиг + fallback.
+- Экспорт/импорт резервной копии конфигурации (`openstation.json` + плагины + радио + будильники) и кнопка «Скачать диагностику» в Web UI.
+- Опциональная PIN/Bearer-защита `:8080` в LAN (с исключением для `127.0.0.1` лаунчера).
+- QR-код на Web UI в настройках ТВ-лаунчера и расширенный статус железа/OTA/bind-mount.

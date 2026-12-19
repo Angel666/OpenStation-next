@@ -21,10 +21,54 @@
 #include <fcntl.h>
 #include <memory>
 #include <unistd.h>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/resource.h>
+#endif
 
 namespace openstation {
 
 namespace {
+
+// Raise only the active capture_local thread priority to match launcher/media codecs (-10)
+// while staying well below the audio HAL (-19) and surfaceflinger (-20), preventing CFS starvation
+// of Sherpa/ONNX decoding during video playback or screen mirroring.
+class ScopedThreadNice {
+public:
+    explicit ScopedThreadNice(int target_nice) {
+#if defined(__linux__) || defined(__ANDROID__)
+        errno = 0;
+        const int cur = ::getpriority(PRIO_PROCESS, 0);
+        if (errno == 0) {
+            prev_nice_ = cur;
+            has_prev_ = true;
+            if (cur > target_nice && ::setpriority(PRIO_PROCESS, 0, target_nice) == 0) {
+                changed_ = true;
+            }
+        }
+        errno = 0;
+        const int now_nice = ::getpriority(PRIO_PROCESS, 0);
+        active_nice_ = (errno == 0) ? now_nice : cur;
+#else
+        (void)target_nice;
+#endif
+    }
+    ~ScopedThreadNice() {
+#if defined(__linux__) || defined(__ANDROID__)
+        if (changed_ && has_prev_) {
+            ::setpriority(PRIO_PROCESS, 0, prev_nice_);
+        }
+#endif
+    }
+    int active_nice() const { return active_nice_; }
+    ScopedThreadNice(const ScopedThreadNice&) = delete;
+    ScopedThreadNice& operator=(const ScopedThreadNice&) = delete;
+
+private:
+    int prev_nice_ = 0;
+    int active_nice_ = 0;
+    bool has_prev_ = false;
+    bool changed_ = false;
+};
 
 constexpr const char* kGeminiHost = "generativelanguage.googleapis.com";
 constexpr int kGeminiPort = 443;
@@ -1159,6 +1203,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
     }
 
     bool pending_wake_chime = false;
+    int64_t initial_chime_ms = 0;
     const int64_t wake_trigger_ms = steady_now_ms();
     if (src != TriggerSource::Text && interrupted_session == 0 && c.chime_enabled && cb_.play_wake_chime) {
         const bool alarm_ringing = cb_.is_alarm_ringing && cb_.is_alarm_ringing();
@@ -1167,6 +1212,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
             : 0;
         if (wait_ms <= 0) {
             cb_.play_wake_chime();
+            initial_chime_ms = wake_trigger_ms;
         } else {
             pending_wake_chime = true;
         }
@@ -1181,7 +1227,7 @@ bool AssistantManager::start_session_internal(TriggerSource src,
     }
 
     session_thread_ = std::thread(&AssistantManager::session_worker, this, sid, src, initial_text, c,
-                                  announcement, style, pending_wake_chime, wake_trigger_ms);
+                                  announcement, style, pending_wake_chime, wake_trigger_ms, initial_chime_ms);
     return true;
 }
 
@@ -2131,19 +2177,33 @@ void AssistantManager::clear_dialog() {
 std::string AssistantManager::capture_local(TriggerSource src,
                                             const std::string& wake_name,
                                             bool& pending_wake_chime,
-                                            int64_t wake_trigger_ms) {
+                                            int64_t wake_trigger_ms,
+                                            int64_t initial_chime_ms) {
+    ScopedThreadNice nice_guard(-15);
+    OfflineAsr::PriorityGuard prio_guard(local_asr_);
+    const int64_t open_t0 = steady_now_ms();
     std::string err;
     auto stream = local_asr_.open_stream(err);
     if (!stream) return {};
+    const int64_t open_ms = steady_now_ms() - open_t0;
     set_state(AssistantState::Listening);
     const auto loop_start = steady_now_ms();
     auto listen_start = loop_start;
-    int64_t chime_played_ms = 0;
+    int64_t chime_played_ms = initial_chime_ms;
     int64_t last_word = 0;
     int64_t last_text_check_ms = 0;
+    int64_t last_text_change_ms = 0;
+    std::string last_partial;
     bool saw_command_after_wake = false;
+    bool terminal_intent = false;
     const bool remote = src == TriggerSource::Remote;
     const bool wake_src = src == TriggerSource::WakeWord;
+    LocalCaptureEnd end_reason = LocalCaptureEnd::Continue;
+    const char* custom_end = nullptr;
+    uint64_t batches = 0;
+    uint64_t samples_accepted = 0;
+    int64_t accept_ms_total = 0;
+    int64_t max_accept_ms = 0;
     while (running_ && !session_abort_ && !mic_muted_) {
         std::vector<int16_t> batch;
         bool end = false;
@@ -2156,21 +2216,42 @@ std::string AssistantManager::capture_local(TriggerSource src,
             batch.swap(tx_pcm_);
             end = remote_end_pending_.load();
         }
-        if (!batch.empty()) stream->accept(batch.data(), batch.size());
+        if (!batch.empty()) {
+            const int64_t a0 = steady_now_ms();
+            stream->accept(batch.data(), batch.size());
+            const int64_t adt = steady_now_ms() - a0;
+            ++batches;
+            samples_accepted += batch.size();
+            accept_ms_total += adt;
+            max_accept_ms = std::max(max_accept_ms, adt);
+        }
         const auto now = steady_now_ms();
         if (remote) {
-            if (end) break;
+            if (end) {
+                custom_end = "remote_end";
+                break;
+            }
             if (now - loop_start > 20000) return {};
             continue;
         }
         const auto activity = last_speech_ms_.load();
-        if (wake_src && (!batch.empty() || pending_wake_chime || now - last_text_check_ms >= 120)) {
-            if (now - last_text_check_ms >= 60 || last_text_check_ms == 0) {
+        if (!batch.empty() || pending_wake_chime || now - last_text_check_ms >= 120) {
+            if (!batch.empty() || now - last_text_check_ms >= 120 || last_text_check_ms == 0) {
                 last_text_check_ms = now;
                 const std::string partial = utf8_to_lower_ru(trim_str(stream->text()));
-                if (!partial.empty() &&
-                    !local_voice::strip_wake_prefix(partial, wake_name, true).empty()) {
-                    saw_command_after_wake = true;
+                if (partial != last_partial) {
+                    last_partial = partial;
+                    if (!partial.empty()) last_text_change_ms = now;
+                    const std::string_view cmd_view = wake_src
+                        ? local_voice::strip_wake_prefix(last_partial, wake_name, true)
+                        : std::string_view(last_partial);
+                    if (!cmd_view.empty()) {
+                        saw_command_after_wake = true;
+                        const auto partial_intent = local_voice::parse(cmd_view);
+                        terminal_intent = local_voice::is_terminal_local_intent(partial_intent);
+                    } else {
+                        terminal_intent = false;
+                    }
                 }
             }
         }
@@ -2186,23 +2267,46 @@ std::string AssistantManager::capture_local(TriggerSource src,
                 pending_wake_chime = false;
             }
         }
-        if (activity >= listen_start) {
+        if (activity >= listen_start || (chime_played_ms > 0 && activity >= chime_played_ms)) {
             const bool chime_echo_window =
-                chime_played_ms > 0 && activity <= chime_played_ms + 220 && !saw_command_after_wake;
+                chime_played_ms > 0 && activity <= chime_played_ms + 650 && !saw_command_after_wake;
             if (!chime_echo_window) {
                 last_word = std::max(last_word, activity);
             }
         }
-        if (last_word && now - last_word >= 550 && now - listen_start >= 750) break;
         if (wake_src && !pending_wake_chime && !last_word && saw_command_after_wake &&
             now - loop_start >= 450 &&
             now - std::max(wake_trigger_ms, activity) >= 600) {
+            custom_end = "quiet_wake_cmd";
             break;
         }
-        if ((!last_word && now - listen_start >= 4400) || now - loop_start >= 12500) break;
+        end_reason = decide_local_capture_end({
+            now, loop_start, listen_start, last_word, last_text_change_ms,
+            saw_command_after_wake, terminal_intent
+        });
+        if (end_reason != LocalCaptureEnd::Continue) break;
     }
     if (!running_ || session_abort_ || mic_muted_) return {};
-    return trim_str(stream->finish());
+    const int64_t loop_ms = steady_now_ms() - loop_start;
+    const bool skip_tail = (end_reason == LocalCaptureEnd::TerminalIntent ||
+                            end_reason == LocalCaptureEnd::NoSpeech);
+    const int64_t fin_t0 = steady_now_ms();
+    std::string out = trim_str(stream->finish(skip_tail));
+    const int64_t finish_ms = steady_now_ms() - fin_t0;
+    LOGI("Assistant",
+         "LocalASR timing: open=%lldms loop=%lldms finish=%lldms end=%s "
+         "(nice=%d batches=%llu samples=%llu accept=%lldms maxAccept=%lldms skipTail=%d)",
+         static_cast<long long>(open_ms),
+         static_cast<long long>(loop_ms),
+         static_cast<long long>(finish_ms),
+         custom_end ? custom_end : local_capture_end_name(end_reason),
+         nice_guard.active_nice(),
+         static_cast<unsigned long long>(batches),
+         static_cast<unsigned long long>(samples_accepted),
+         static_cast<long long>(accept_ms_total),
+         static_cast<long long>(max_accept_ms),
+         skip_tail ? 1 : 0);
+    return out;
 }
 
 std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const std::string& text) {
@@ -2234,7 +2338,8 @@ std::string AssistantManager::chat_completion(const AssistantConfig& cfg, const 
 // never falls through to the cloud on timeout, unrecognized speech or cancellation.
 bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string& text,
                                   AssistantConfig& cfg, bool announcement, SessionStyle style,
-                                  bool& pending_wake_chime, int64_t wake_trigger_ms) {
+                                  bool& pending_wake_chime, int64_t wake_trigger_ms,
+                                  int64_t initial_chime_ms) {
     using namespace local_voice;
     auto route = [&](const std::string& label) {
         std::lock_guard<std::mutex> lk(hist_mu_);
@@ -2262,7 +2367,8 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                 if (!local_asr_.is_ready()) {
                     answer="Локальное распознавание ещё не готово. Проверьте модель речи.";
                 } else {
-                    const std::string raw_text=capture_local(src, name, pending_wake_chime, wake_trigger_ms);
+                    const std::string raw_text=capture_local(src, name, pending_wake_chime, wake_trigger_ms,
+                                                             turn == 0 ? initial_chime_ms : 0);
                     text=raw_text;
                     if (src == TriggerSource::WakeWord && !text.empty()) {
                         const auto lower_cap = utf8_to_lower_ru(text);
@@ -2394,12 +2500,14 @@ void AssistantManager::session_worker(uint64_t sid,
                                       bool announcement,
                                       SessionStyle style,
                                       bool pending_wake_chime,
-                                      int64_t wake_trigger_ms) {
+                                      int64_t wake_trigger_ms,
+                                      int64_t initial_chime_ms) {
     reroute_speech_.store(false);
     for (;;) {
         run_turn(sid, src, std::move(initial_text), cfg_snap, announcement, style,
-                 pending_wake_chime, wake_trigger_ms);
+                 pending_wake_chime, wake_trigger_ms, initial_chime_ms);
         pending_wake_chime = false;
+        initial_chime_ms = 0;
         hybrid_reply_.store(false);
         if (!reroute_speech_.exchange(false)) break;
         if (!running_ || session_abort_ || mic_muted_) {
@@ -2416,7 +2524,8 @@ void AssistantManager::session_worker(uint64_t sid,
 
 void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string initial_text,
                                 AssistantConfig cfg_snap, bool announcement, SessionStyle style,
-                                bool pending_wake_chime, int64_t wake_trigger_ms) {
+                                bool pending_wake_chime, int64_t wake_trigger_ms,
+                                int64_t initial_chime_ms) {
     LOGI("Assistant", "Session #%llu started (src=%s, model=%s, voice=%s)",
          static_cast<unsigned long long>(sid),
          src == TriggerSource::WakeWord ? "wake" : (src == TriggerSource::Text ? "text" : "manual"),
@@ -2425,7 +2534,7 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
 
     const bool routed_text = cfg_snap.routing != "live" && !announcement && style == SessionStyle::Normal;
     if (route_turn(sid, src, initial_text, cfg_snap, announcement, style,
-                   pending_wake_chime, wake_trigger_ms)) {
+                   pending_wake_chime, wake_trigger_ms, initial_chime_ms)) {
         if (remote_recording_.exchange(false) && cb_.stop_remote_capture) cb_.stop_remote_capture();
         remote_end_pending_.store(false);
         remote_turn_.store(false);

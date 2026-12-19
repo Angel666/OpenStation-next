@@ -2807,6 +2807,10 @@ int main(int argc, char** argv) {
             step_android_volume_pct(command == QuickCommand::Louder ? 10 : -10, true);
             return;
         }
+        if (command == QuickCommand::VideoStop) {
+            stop_active_video_playback_only();
+            return;
+        }
         const char* player_action = nullptr;
         const char* media_key = nullptr;
         switch (command) {
@@ -2834,7 +2838,6 @@ int main(int argc, char** argv) {
             case QuickCommand::Seek: player_action = "SEEK_BY"; break;
             case QuickCommand::VideoNext: media_key = "next"; break;
             case QuickCommand::VideoPrevious: media_key = "prev"; break;
-            case QuickCommand::VideoStop: media_key = "stop"; break;
             default: return;
         }
         bool use_music_player = false;
@@ -2930,6 +2933,26 @@ int main(int argc, char** argv) {
                 std::string error;
                 return zigbee.control_device(target,intent.kind==Kind::ZigbeeOn ? "on" : "off",-1,&error)
                     ? "Команда Zigbee отправлена" : "Не удалось отправить команду Zigbee";
+            }
+            case Kind::TvOn: {
+                std::thread([] { exec_hdmi_cec_action("wake"); }).detach();
+                uinput.send_key(143); // KEY_WAKEUP
+                leds.trigger_task_icon("tv", 110, 210, 255, 4500);
+                json::Value payload = json::Value::make_obj();
+                payload["cmd"] = json::Value::make_str("cec");
+                payload["action"] = json::Value::make_str("wake");
+                send_udp_json(8086, payload.dump(-1));
+                return "Включаю телевизор";
+            }
+            case Kind::TvOff: {
+                std::thread([] { exec_hdmi_cec_action("standby"); }).detach();
+                stop_active_video_playback_only();
+                leds.trigger_task_icon("tv", 110, 210, 255, 4500);
+                json::Value payload = json::Value::make_obj();
+                payload["cmd"] = json::Value::make_str("cec");
+                payload["action"] = json::Value::make_str("standby");
+                send_udp_json(8086, payload.dump(-1));
+                return "Выключаю телевизор";
             }
             default: return {};
         }

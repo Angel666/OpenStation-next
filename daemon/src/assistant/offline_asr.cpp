@@ -67,7 +67,7 @@ bool OfflineAsr::initialize(std::string& error) {
     c.model_config.transducer.decoder = "/data/local/openstation/models/ru-vosk-small/decoder.onnx";
     c.model_config.transducer.joiner = "/data/local/openstation/models/ru-vosk-small/joiner.int8.onnx";
     c.model_config.tokens = "/data/local/openstation/models/ru-vosk-small/tokens.txt";
-    c.model_config.num_threads = 2;
+    c.model_config.num_threads = 1;
     c.model_config.provider = "cpu";
     c.decoding_method = "greedy_search";
     next->recognizer = next->create(&c);
@@ -79,14 +79,23 @@ bool OfflineAsr::initialize(std::string& error) {
 }
 
 bool OfflineAsr::recognize(const std::vector<int16_t>& pcm, std::string& text, std::string& error) {
-    std::lock_guard<std::mutex> lock(mutex_);
     text.clear();
+    if (priority_requests_.load(std::memory_order_acquire) > 0) {
+        error = "Прервано приоритетной сессией";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!impl_->recognizer) { error = "Модель распознавания не загружена"; return false; }
     if (pcm.empty() || pcm.size() > 16000U * 60U) { error = "Недопустимая длина записи"; return false; }
     const auto* stream = impl_->create_stream(impl_->recognizer);
     if (!stream) { error = "Не удалось начать распознавание"; return false; }
     std::vector<float> samples(1600);
     for (size_t off = 0; off < pcm.size(); off += samples.size()) {
+        if (priority_requests_.load(std::memory_order_acquire) > 0) {
+            impl_->destroy_stream(stream);
+            error = "Прервано приоритетной сессией";
+            return false;
+        }
         const size_t count = std::min(samples.size(), pcm.size() - off);
         for (size_t i = 0; i < count; ++i) samples[i] = pcm[off + i] / 32768.0f;
         impl_->accept(stream, 16000, samples.data(), static_cast<int32_t>(count));
@@ -158,20 +167,24 @@ std::string OfflineAsrStream::text() {
     return out;
 }
 
-std::string OfflineAsrStream::finish() {
-    {
-        std::lock_guard<std::mutex> lock(owner_.mutex_);
-        auto& im = *owner_.impl_;
-        if (!im.recognizer) return {};
-        if (!finished_) {
+std::string OfflineAsrStream::finish(bool skip_tail) {
+    std::lock_guard<std::mutex> lock(owner_.mutex_);
+    auto& im = *owner_.impl_;
+    if (!im.recognizer) return {};
+    if (!finished_) {
+        if (!skip_tail) {
             // Trailing context lets the streaming encoder emit the last syllables.
             const std::vector<float> tail(12800, 0.0f);
             im.accept(as_stream(stream_), 16000, tail.data(), static_cast<int32_t>(tail.size()));
-            im.finish(as_stream(stream_));
-            while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));
-            finished_ = true;
         }
+        im.finish(as_stream(stream_));
+        while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));
+        finished_ = true;
     }
-    return text();
+    std::string out;
+    const auto* result = im.result(im.recognizer, as_stream(stream_));
+    if (result && result->text) out = result->text;
+    if (result) im.destroy_result(result);
+    return out;
 }
 }

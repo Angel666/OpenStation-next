@@ -132,20 +132,24 @@ private:
                         bool announcement,
                         SessionStyle style = SessionStyle::Normal,
                         bool pending_wake_chime = false,
-                        int64_t wake_trigger_ms = 0);
+                        int64_t wake_trigger_ms = 0,
+                        int64_t initial_chime_ms = 0);
     void run_turn(uint64_t sid, TriggerSource src, std::string initial_text,
                   AssistantConfig cfg_snap, bool announcement, SessionStyle style,
-                  bool pending_wake_chime = false, int64_t wake_trigger_ms = 0);
+                  bool pending_wake_chime = false, int64_t wake_trigger_ms = 0,
+                  int64_t initial_chime_ms = 0);
     // A hybrid reply can be interrupted without streaming the next utterance to Gemini.
     std::atomic<bool> hybrid_reply_{false};
     std::atomic<bool> reroute_speech_{false};
     bool route_turn(uint64_t sid, TriggerSource& src, std::string& text,
                     AssistantConfig& cfg, bool announcement, SessionStyle style,
-                    bool& pending_wake_chime, int64_t wake_trigger_ms);
+                    bool& pending_wake_chime, int64_t wake_trigger_ms,
+                    int64_t initial_chime_ms = 0);
     std::string capture_local(TriggerSource src,
                               const std::string& wake_name,
                               bool& pending_wake_chime,
-                              int64_t wake_trigger_ms);
+                              int64_t wake_trigger_ms,
+                              int64_t initial_chime_ms = 0);
     std::string chat_completion(const AssistantConfig&, const std::string&);
     void abort_active_session_locked();
     void start_quick_command_worker();

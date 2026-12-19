@@ -350,6 +350,8 @@ std::string normalize_cec_action(const std::string& raw) {
 }
 
 void exec_hdmi_cec_action(const std::string& raw_act) {
+    static std::mutex cec_mu;
+    std::lock_guard<std::mutex> lk(cec_mu);
     std::string act = normalize_cec_action(raw_act);
     unsigned int la = 4;
     if (FILE* f = fopen("/sys/class/cec/log_addr", "r")) {

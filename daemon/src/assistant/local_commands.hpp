@@ -11,7 +11,7 @@
 
 namespace openstation::local_voice {
 enum class Kind { Unknown, Media, Volume, Timer, Remaining, CancelTimer, ZigbeeOn, ZigbeeOff,
-                  Library, Remember, Time, Invalid, Scene };
+                  TvOn, TvOff, Library, Remember, Time, Invalid, Scene };
 struct Intent {
     Kind kind = Kind::Unknown;
     int number = 0;
@@ -173,11 +173,60 @@ inline Intent parse(std::string_view text, std::string_view name = {}, bool allo
     if (s=="я дома" || s=="спокойной ночи" || s=="кино") return {Kind::Scene,0,std::string(s)};
     auto action = quick_command_from_transcript(s);
     if (action.command != QuickCommand::None) return {Kind::Media,0,{},action};
+    auto is_tv_target = [](std::string_view target) {
+        target = clean(target);
+        return target == "телевизор" || target == "телевизо" || target == "тв" ||
+               target == "телек" || target == "телик" || target == "экран телевизора";
+    };
+    if (s == "телевизор включи" || s == "тв включи") return {Kind::TvOn};
+    if (s == "телевизор выключи" || s == "тв выключи") return {Kind::TvOff};
+    q = s;
+    if ((take_prefix(q,"включи ") || take_prefix(q,"вруби ") || take_prefix(q,"запусти ")) &&
+        is_tv_target(q)) {
+        return {Kind::TvOn};
+    }
+    q = s;
+    if ((take_prefix(q,"выключи ") || take_prefix(q,"отключи ") ||
+         take_prefix(q,"выруби ") || take_prefix(q,"погаси ")) &&
+        is_tv_target(q)) {
+        return {Kind::TvOff};
+    }
     q = s;
     const bool on = take_prefix(q,"включи ");
     if ((on || take_prefix(q,"выключи ")) && !q.empty() && q.size() <= 120)
         return {on ? Kind::ZigbeeOn : Kind::ZigbeeOff,0,std::string(q)};
     return {};
+}
+
+// Commands that are syntactically complete on their own and cannot grow into a longer
+// parameterized phrase (unlike "громкость 2..." -> "25", "таймер 5..." -> "минут",
+// "включи свет..." -> "на кухне", or "включи радио..." -> station name).
+inline bool is_terminal_local_intent(const Intent& intent) {
+    switch (intent.kind) {
+        case Kind::TvOn:
+        case Kind::TvOff:
+        case Kind::Time:
+        case Kind::Remaining:
+        case Kind::CancelTimer:
+            return true;
+        case Kind::Media:
+            switch (intent.media.command) {
+                case QuickCommand::VideoNext:
+                case QuickCommand::VideoPrevious:
+                case QuickCommand::VideoStop:
+                case QuickCommand::Home:
+                case QuickCommand::YouTube:
+                case QuickCommand::RadioNext:
+                case QuickCommand::RadioPrev:
+                case QuickCommand::RadioStop:
+                case QuickCommand::Seek:
+                    return true;
+                default:
+                    return false;
+            }
+        default:
+            return false;
+    }
 }
 
 inline bool uses_internet(QuickCommand command) {

@@ -328,5 +328,38 @@ int main() {
     assert(decide_deferred_wake_chime(10000, 10120, 9900, true) == DeferredWakeChimeAction::Cancel);
     assert(decide_deferred_wake_chime(10000, 10280, 10050, false) == DeferredWakeChimeAction::Cancel);
 
+    // Local capture endpointing policy
+    {
+        // Terminal intent finishes after 380ms of stable transcript even if background TV keeps last_word_ms fresh.
+        LocalCaptureEndInput term{2000, 1000, 1000, 1950, 1600, true, true};
+        assert(decide_local_capture_end(term) == LocalCaptureEnd::TerminalIntent);
+
+        // Before 380ms stability, wait so multi-part utterances aren't clipped.
+        term.last_text_change_ms = 1750;
+        assert(decide_local_capture_end(term) == LocalCaptureEnd::Continue);
+
+        // Regular non-terminal command finishes after 550ms VAD silence.
+        LocalCaptureEndInput vad{2500, 1000, 1000, 1900, 1800, true, false};
+        assert(decide_local_capture_end(vad) == LocalCaptureEnd::VadSilence);
+
+        // Chime echo / brief noise before any command word must not prematurely close before 1800ms.
+        LocalCaptureEndInput pre_cmd_noise{2200, 1000, 1000, 1550, 0, false, false};
+        assert(decide_local_capture_end(pre_cmd_noise) == LocalCaptureEnd::Continue);
+        pre_cmd_noise.now_ms = 2850;
+        assert(decide_local_capture_end(pre_cmd_noise) == LocalCaptureEnd::VadSilence);
+
+        // Regular command with TV background noise keeping last_word_ms fresh still completes via text_stable after 1100ms.
+        LocalCaptureEndInput stable{3000, 1000, 1000, 2950, 1850, true, false};
+        assert(decide_local_capture_end(stable) == LocalCaptureEnd::TextStable);
+
+        // Empty wake trigger without speech exits via no_speech at 3200ms.
+        LocalCaptureEndInput empty{4250, 1000, 1000, 0, 0, false, false};
+        assert(decide_local_capture_end(empty) == LocalCaptureEnd::NoSpeech);
+
+        // Hard ceiling at 9500ms.
+        LocalCaptureEndInput maxd{10500, 1000, 1000, 10400, 10300, true, false};
+        assert(decide_local_capture_end(maxd) == LocalCaptureEnd::MaxDuration);
+    }
+
     return 0;
 }

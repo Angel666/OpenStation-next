@@ -27,6 +27,20 @@ public:
     // Live recognition: feed audio as it arrives and read the running transcript.
     std::unique_ptr<OfflineAsrStream> open_stream(std::string& error);
 
+    // Marks an active wake/manual capture stream so background quick-command recognition yields mutex_.
+    struct PriorityGuard {
+        explicit PriorityGuard(OfflineAsr& owner) : owner_(owner) {
+            owner_.priority_requests_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~PriorityGuard() {
+            owner_.priority_requests_.fetch_sub(1, std::memory_order_acq_rel);
+        }
+        PriorityGuard(const PriorityGuard&) = delete;
+        PriorityGuard& operator=(const PriorityGuard&) = delete;
+    private:
+        OfflineAsr& owner_;
+    };
+
 private:
     friend class OfflineAsrStream;
     struct Impl;
@@ -34,6 +48,7 @@ private:
     std::mutex mutex_;
     // Lock-free readiness: loading the model holds mutex_ for ~20 s, status checks must not wait.
     std::atomic<bool> ready_{false};
+    std::atomic<int> priority_requests_{0};
 };
 
 class OfflineAsrStream {
@@ -44,7 +59,7 @@ public:
 
     void accept(const int16_t* pcm, size_t count);  // 16 kHz mono
     std::string text();                             // current hypothesis
-    std::string finish();                           // flush the tail and return the final text
+    std::string finish(bool skip_tail = false);     // flush the tail and return the final text
 
 private:
     friend class OfflineAsr;

@@ -199,4 +199,33 @@ int main() {
         assert(parse("лиса домой", "алиса", false).kind == Kind::Unknown);
         assert(parse("ндекс домой", "яндекс", true).media.command == QuickCommand::Home);
     }
+
+    // Local TV HDMI-CEC voice commands (safe from Zigbee collision and negation)
+    {
+        assert(parse("алиса, включи телевизор!", "алиса").kind == Kind::TvOn);
+        assert(parse("включи тв").kind == Kind::TvOn);
+        assert(parse("вруби телек").kind == Kind::TvOn);
+        assert(parse("телевизор включи").kind == Kind::TvOn);
+        assert(parse("алиса, выключи телевизор!", "алиса").kind == Kind::TvOff);
+        assert(parse("отключи тв").kind == Kind::TvOff);
+        assert(parse("выруби телик").kind == Kind::TvOff);
+        assert(parse("включи телевизо").kind == Kind::TvOn);
+        assert(parse("выключи телевизо").kind == Kind::TvOff);
+        assert(parse("тв выключи").kind == Kind::TvOff);
+        assert(parse("не выключи телевизор").kind == Kind::Unknown);
+        const auto lamp = parse("выключи лампу у телевизора");
+        assert(lamp.kind == Kind::ZigbeeOff && lamp.text == "лампу у телевизора");
+        const auto vstop = parse("останови видео");
+        assert(vstop.kind == Kind::Media && vstop.media.command == QuickCommand::VideoStop);
+
+        // Terminal intent classification for instant local capture completion
+        assert(is_terminal_local_intent(parse("выключи телевизор")));
+        assert(is_terminal_local_intent(parse("включи тв")));
+        assert(is_terminal_local_intent(parse("останови видео")));
+        assert(is_terminal_local_intent(parse("который час")));
+        assert(!is_terminal_local_intent(parse("громкость 20")));
+        assert(!is_terminal_local_intent(parse("выключи свет")));
+        assert(!is_terminal_local_intent(parse("выключи")));
+        assert(!is_terminal_local_intent(parse("включи радио")));
+    }
 }
