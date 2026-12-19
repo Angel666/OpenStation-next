@@ -181,4 +181,22 @@ int main() {
         assert(wcfg.location.weather_provider == "auto");
         assert(wcfg.location.weather_refresh_min == 0);
     }
+
+    // Wake prefix stripping for continuous/clipped wake-word ASR transcripts
+    {
+        assert(strip_wake_prefix("алиса домой", "алиса", true) == "домой");
+        assert(strip_wake_prefix("а лиса домой", "алиса", true) == "домой");
+        assert(strip_wake_prefix("лиса домой", "алиса", true) == "домой");
+        assert(strip_wake_prefix("алис включи свет", "алиса", true) == "включи свет");
+        assert(strip_wake_prefix("иса домой", "алиса", true) == "домой");
+        assert(strip_wake_prefix("вот алиса домой", "алиса", true) == "домой");
+        assert(strip_wake_prefix("вот алиса", "алиса", true).empty());
+        assert(strip_wake_prefix("алиса, кто такая алиса", "алиса", true) == "кто такая алиса");
+        assert(strip_wake_prefix("алиса", "алиса", true).empty());
+        assert(strip_wake_prefix("лиса домой", "алиса", false) == "лиса домой");
+        assert(parse("лиса домой", "алиса", true).kind == Kind::Media);
+        assert(parse("лиса домой", "алиса", true).media.command == QuickCommand::Home);
+        assert(parse("лиса домой", "алиса", false).kind == Kind::Unknown);
+        assert(parse("ндекс домой", "яндекс", true).media.command == QuickCommand::Home);
+    }
 }

@@ -130,10 +130,21 @@ void OfflineAsrStream::accept(const int16_t* pcm, size_t count) {
     std::lock_guard<std::mutex> lock(owner_.mutex_);
     auto& im = *owner_.impl_;
     if (!im.recognizer) return;
-    scratch_.resize(count);
-    for (size_t i = 0; i < count; ++i) scratch_[i] = pcm[i] / 32768.0f;
-    im.accept(as_stream(stream_), 16000, scratch_.data(), static_cast<int32_t>(count));
-    while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));
+    if (!leading_fed_) {
+        // 150 ms leading silence stabilizes streaming feature extraction when pre-roll begins mid-word.
+        const std::vector<float> lead(2400, 0.0f);
+        im.accept(as_stream(stream_), 16000, lead.data(), static_cast<int32_t>(lead.size()));
+        while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));
+        leading_fed_ = true;
+    }
+    constexpr size_t kChunk = 1600;
+    scratch_.resize(std::min(count, kChunk));
+    for (size_t off = 0; off < count; off += kChunk) {
+        const size_t n = std::min(kChunk, count - off);
+        for (size_t i = 0; i < n; ++i) scratch_[i] = pcm[off + i] / 32768.0f;
+        im.accept(as_stream(stream_), 16000, scratch_.data(), static_cast<int32_t>(n));
+        while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));
+    }
 }
 
 std::string OfflineAsrStream::text() {
@@ -154,7 +165,7 @@ std::string OfflineAsrStream::finish() {
         if (!im.recognizer) return {};
         if (!finished_) {
             // Trailing context lets the streaming encoder emit the last syllables.
-            const std::vector<float> tail(9600, 0.0f);
+            const std::vector<float> tail(12800, 0.0f);
             im.accept(as_stream(stream_), 16000, tail.data(), static_cast<int32_t>(tail.size()));
             im.finish(as_stream(stream_));
             while (im.ready(im.recognizer, as_stream(stream_))) im.decode(im.recognizer, as_stream(stream_));

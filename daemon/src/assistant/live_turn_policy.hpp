@@ -58,6 +58,37 @@ inline int64_t initial_live_audio_end_ms(int64_t now_ms, bool is_wake_word, int 
     return now_ms - std::min(std::max(0, pre_roll_ms), 450);
 }
 
+// Defer the wake chime briefly when speech is still active at wake detection so it does
+// not play on top of a continuous phrase ("Алиса домой").
+// Returns 0 if the user has already paused (>= 200 ms silent), otherwise <= 200 ms.
+inline int64_t wake_chime_wait_ms(int64_t wake_ms, int64_t last_speech_ms) {
+    if (last_speech_ms <= 0) return 0;
+    if (wake_ms <= last_speech_ms) return 200;
+    const int64_t silent_ms = wake_ms - last_speech_ms;
+    return silent_ms >= 200 ? 0 : (200 - silent_ms);
+}
+
+enum class DeferredWakeChimeAction { Wait, PlayNow, Cancel };
+
+// Decides what to do with a deferred wake chime while monitoring post-wake speech:
+// - Cancel if a command after the wake word is already recognized, or if active
+//   speech continues past wake_ms + 60 ms (continuous utterance), or after 280 ms.
+// - PlayNow once silence has held >= 200 ms (and >= 80 ms since wake_ms so a brief
+//   inter-word gap does not fire right before the next word starts).
+inline DeferredWakeChimeAction decide_deferred_wake_chime(int64_t wake_ms,
+                                                         int64_t now_ms,
+                                                         int64_t last_speech_ms,
+                                                         bool has_command_after_wake) {
+    if (has_command_after_wake) return DeferredWakeChimeAction::Cancel;
+    if (last_speech_ms > wake_ms + 60) return DeferredWakeChimeAction::Cancel;
+    if (now_ms - wake_ms >= 280) return DeferredWakeChimeAction::Cancel;
+    const int64_t silent_ms = (last_speech_ms > 0) ? (now_ms - last_speech_ms) : 200;
+    if (silent_ms >= 200 && (now_ms - wake_ms) >= 80) {
+        return DeferredWakeChimeAction::PlayNow;
+    }
+    return DeferredWakeChimeAction::Wait;
+}
+
 // Health & automatic Sherpa KWS fallback tracker for the chroot stock spotter.
 struct StockSpotterHealth {
     static constexpr int64_t kFailoverDelayMs = 5000;

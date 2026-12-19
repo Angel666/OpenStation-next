@@ -7,6 +7,7 @@
 #include <charconv>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace openstation::local_voice {
 enum class Kind { Unknown, Media, Volume, Timer, Remaining, CancelTimer, ZigbeeOn, ZigbeeOff,
@@ -26,11 +27,73 @@ inline std::string_view clean(std::string_view s) {
     s = s.substr(0, s.find_last_not_of(" .!?,\r\n\t")+1);
     return s;
 }
+inline std::string_view strip_exact_prefix(std::string_view s, std::string_view prefix) {
+    if (!prefix.empty() && s.size() >= prefix.size() && s.substr(0, prefix.size()) == prefix &&
+        (s.size() == prefix.size() || s[prefix.size()] == ' ' || s[prefix.size()] == ',' ||
+         s[prefix.size()] == '.' || s[prefix.size()] == '!' || s[prefix.size()] == '?')) {
+        return clean(s.substr(prefix.size()));
+    }
+    return s;
+}
+
 inline std::string_view strip_name(std::string_view s, std::string_view name) {
     s = clean(s);
-    if (!name.empty() && s.substr(0,name.size()) == name &&
-        (s.size() == name.size() || s[name.size()] == ' ' || s[name.size()] == ','))
-        return clean(s.substr(name.size()));
+    return strip_exact_prefix(s, name);
+}
+
+inline std::string_view strip_wake_prefix(std::string_view s,
+                                          std::string_view name,
+                                          bool allow_clipped_wake = false) {
+    s = clean(s);
+    if (s.empty()) return s;
+
+    if (!name.empty()) {
+        auto rest = strip_exact_prefix(s, name);
+        if (rest.data() != s.data() || rest.size() != s.size()) return rest;
+    }
+
+    if (!allow_clipped_wake) return s;
+
+    const bool is_alisa = (name == "алиса" || name == "alisa");
+    const bool is_yandex = (name == "яндекс" || name == "yandex");
+    if (is_alisa) {
+        for (std::string_view var : {"а лиса", "лиса", "алис", "иса", "алисы", "алису"}) {
+            auto rest = strip_exact_prefix(s, var);
+            if (rest.data() != s.data() || rest.size() != s.size()) return rest;
+        }
+    } else if (is_yandex) {
+        for (std::string_view var : {"яндек", "андекс", "ндекс", "яндэкс"}) {
+            auto rest = strip_exact_prefix(s, var);
+            if (rest.data() != s.data() || rest.size() != s.size()) return rest;
+        }
+    }
+
+    // If the wide wake pre-roll ring caught 1-2 chatter words before the wake word,
+    // strip up through the first wake-word occurrence near the start of the utterance.
+    auto find_wake_inside = [&](std::string_view tok) -> std::pair<bool, std::string_view> {
+        if (tok.empty()) return {false, s};
+        size_t pos = s.find(tok);
+        while (pos != std::string_view::npos && pos <= 32) {
+            const bool left_ok = (pos == 0) || s[pos - 1] == ' ' || s[pos - 1] == ',' || s[pos - 1] == '.';
+            const size_t end = pos + tok.size();
+            const bool right_ok = (end == s.size()) || s[end] == ' ' || s[end] == ',' ||
+                                  s[end] == '.' || s[end] == '!' || s[end] == '?';
+            if (left_ok && right_ok) {
+                return {true, clean(s.substr(end))};
+            }
+            pos = s.find(tok, pos + 1);
+        }
+        return {false, s};
+    };
+
+    if (!name.empty()) {
+        auto [hit, rest] = find_wake_inside(name);
+        if (hit) return rest;
+    }
+    if (is_alisa) {
+        auto [hit, rest] = find_wake_inside("а лиса");
+        if (hit) return rest;
+    }
     return s;
 }
 inline int number(std::string_view s) {
@@ -67,8 +130,8 @@ inline int duration(std::string_view s) {
 
 // Arguments are normalized to lower case by the ASR/text entry point.
 // Only exact, bounded commands may operate hardware. No partial ASR hypotheses.
-inline Intent parse(std::string_view text, std::string_view name = {}) {
-    auto s = strip_name(text, name);
+inline Intent parse(std::string_view text, std::string_view name = {}, bool allow_clipped_wake = false) {
+    auto s = strip_wake_prefix(text, name, allow_clipped_wake);
     if (s.empty()) return {};
     if (s == "который час" || s == "сколько времени" || s == "сколько сейчас времени") return {Kind::Time};
     if (s == "сколько осталось" || s == "сколько осталось на таймере" || s == "сколько осталось до таймера")

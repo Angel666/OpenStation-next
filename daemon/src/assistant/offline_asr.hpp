@@ -51,6 +51,7 @@ private:
     OfflineAsrStream(OfflineAsr& owner, const void* stream) : owner_(owner), stream_(stream) {}
     OfflineAsr& owner_;
     const void* stream_ = nullptr;
+    bool leading_fed_ = false;
     bool finished_ = false;
     std::vector<float> scratch_;
 };

@@ -310,5 +310,23 @@ int main() {
         assert(live_tool_owns_led_screen("set_volume") == false);
     }
 
+    // Deferred wake chime policy:
+    // - Already paused >= 200 ms at wake detection -> play immediately (0 ms wait).
+    // - Active/recent speech at wake detection -> defer chime; cancel if speech continues
+    //   past wake + 60 ms or a command is already recognized ("Алиса домой"),
+    //   or play once silence >= 200 ms holds ("Алиса ... домой").
+    assert(wake_chime_wait_ms(10000, 0) == 0);
+    assert(wake_chime_wait_ms(10000, 9750) == 0);
+    assert(wake_chime_wait_ms(10000, 9800) == 0);
+    assert(wake_chime_wait_ms(10000, 9900) == 100);
+    assert(wake_chime_wait_ms(10000, 10000) == 200);
+    assert(wake_chime_wait_ms(10000, 10020) == 200);
+
+    assert(decide_deferred_wake_chime(10000, 10040, 9900, false) == DeferredWakeChimeAction::Wait);
+    assert(decide_deferred_wake_chime(10000, 10100, 9900, false) == DeferredWakeChimeAction::PlayNow);
+    assert(decide_deferred_wake_chime(10000, 10090, 10070, false) == DeferredWakeChimeAction::Cancel);
+    assert(decide_deferred_wake_chime(10000, 10120, 9900, true) == DeferredWakeChimeAction::Cancel);
+    assert(decide_deferred_wake_chime(10000, 10280, 10050, false) == DeferredWakeChimeAction::Cancel);
+
     return 0;
 }

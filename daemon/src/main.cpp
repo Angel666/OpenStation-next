@@ -97,6 +97,7 @@ constexpr const char* kVoiceTimeoutMigratedPath = "/data/local/openstation/.voic
 constexpr const char* kSmartProxyMigratedPath = "/data/local/openstation/.smart_proxy_1625";
 constexpr const char* kVqeInputMigratedPath = "/data/local/openstation/.vqe_input_1627";
 constexpr const char* kWakePreRollMigratedPath = "/data/local/openstation/.wake_preroll_203";
+constexpr const char* kWakePreRoll204MigratedPath = "/data/local/openstation/.wake_preroll_204";
 constexpr const char* kDspRestoredPath = "/data/local/openstation/.dsp_restored_1638";
 
 using openstation::g_stop;
@@ -369,6 +370,15 @@ int main(int argc, char** argv) {
             LOGI("Main", "Updated default wake pre-roll buffer from 450 ms to 900 ms");
         }
         if (saved) write_text_file_atomic(kWakePreRollMigratedPath, "1\n");
+    }
+    if (loaded_cfg && !file_exists_plain(kWakePreRoll204MigratedPath)) {
+        bool saved = true;
+        if (cfg.assistant.pre_roll_ms == 450 || cfg.assistant.pre_roll_ms == 900) {
+            cfg.assistant.pre_roll_ms = 1400;
+            saved = cfg.save();
+            LOGI("Main", "Updated default wake pre-roll buffer to 1400 ms");
+        }
+        if (saved) write_text_file_atomic(kWakePreRoll204MigratedPath, "1\n");
     }
     if (!cfg.save_blocked() && !file_exists_plain(kStockAgentMigratedPath)) {
         bool saved = true;
