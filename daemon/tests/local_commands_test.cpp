@@ -193,6 +193,8 @@ int main() {
         assert(strip_wake_prefix("вот алиса", "алиса", true).empty());
         assert(strip_wake_prefix("алиса, кто такая алиса", "алиса", true) == "кто такая алиса");
         assert(strip_wake_prefix("алиса", "алиса", true).empty());
+        assert(strip_wake_prefix("алиса, включи радио", "алиса", false) == "включи радио");
+        assert(strip_wake_prefix("кто такая алиса", "алиса", false) == "кто такая алиса");
         assert(strip_wake_prefix("лиса домой", "алиса", false) == "лиса домой");
         assert(parse("лиса домой", "алиса", true).kind == Kind::Media);
         assert(parse("лиса домой", "алиса", true).media.command == QuickCommand::Home);
@@ -222,6 +224,7 @@ int main() {
         assert(is_terminal_local_intent(parse("выключи телевизор")));
         assert(is_terminal_local_intent(parse("включи тв")));
         assert(is_terminal_local_intent(parse("останови видео")));
+        assert(is_terminal_local_intent(parse("стоп")));
         assert(is_terminal_local_intent(parse("который час")));
         assert(!is_terminal_local_intent(parse("громкость 20")));
         assert(!is_terminal_local_intent(parse("выключи свет")));

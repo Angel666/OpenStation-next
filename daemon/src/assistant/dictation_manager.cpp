@@ -334,6 +334,7 @@ void DictationManager::run_session(const std::string& session) {
     int64_t text_change_ms = t0;
     int64_t last_emit_ms = t0;
     size_t skip = kChimeSkipSamples;
+    const bool offline_stream = stream->is_offline();
     std::vector<int16_t> chunk;
     DictationEnd end = DictationEnd::None;
     bool cancelled = false;
@@ -360,22 +361,28 @@ void DictationManager::run_session(const std::string& session) {
         if (finished) break;
 
         const int64_t now = mono_ms();
-        std::string cur = dictation_clean_text(stream->text());
-        if (cur != text) {
-            text = std::move(cur);
-            text_change_ms = now;
-        }
+        const int64_t lv = last_voice_ms_.load(std::memory_order_relaxed);
         DictationProgress p;
         p.elapsed_sec = static_cast<double>(now - t0) / 1000.0;
-        p.since_text_change_sec = static_cast<double>(now - text_change_ms) / 1000.0;
-        const int64_t lv = last_voice_ms_.load(std::memory_order_relaxed);
         p.since_voice_sec = lv > 0 ? static_cast<double>(now - lv) / 1000.0 : p.elapsed_sec;
-        p.has_text = !text.empty();
+        if (offline_stream) {
+            p.has_text = (lv > 0);
+            p.since_text_change_sec = p.since_voice_sec;
+        } else {
+            std::string cur = dictation_clean_text(stream->text());
+            if (cur != text) {
+                text = std::move(cur);
+                text_change_ms = now;
+            }
+            p.since_text_change_sec = static_cast<double>(now - text_change_ms) / 1000.0;
+            p.has_text = !text.empty();
+        }
         end = dictation_should_end(p);
         if (end != DictationEnd::None) break;
 
         const float lvl = level_.load(std::memory_order_relaxed);
-        if (text != sent_text || std::fabs(lvl - sent_level) >= 0.04f || now - last_emit_ms >= 500) {
+        if (text != sent_text || std::fabs(lvl - sent_level) >= 0.04f ||
+            now - last_emit_ms >= (offline_stream ? 250 : 500)) {
             emit(session, "listening", text, nullptr, lvl);
             sent_text = text;
             sent_level = lvl;

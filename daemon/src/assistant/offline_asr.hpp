@@ -22,6 +22,7 @@ public:
 
     bool initialize(std::string& error);
     bool is_ready() const { return ready_.load(std::memory_order_acquire); }
+    bool is_offline_model() const { return offline_model_.load(std::memory_order_acquire); }
     bool recognize(const std::vector<int16_t>& pcm, std::string& text, std::string& error);
 
     // Live recognition: feed audio as it arrives and read the running transcript.
@@ -48,6 +49,7 @@ private:
     std::mutex mutex_;
     // Lock-free readiness: loading the model holds mutex_ for ~20 s, status checks must not wait.
     std::atomic<bool> ready_{false};
+    std::atomic<bool> offline_model_{false};
     std::atomic<int> priority_requests_{0};
 };
 
@@ -57,17 +59,22 @@ public:
     OfflineAsrStream(const OfflineAsrStream&) = delete;
     OfflineAsrStream& operator=(const OfflineAsrStream&) = delete;
 
+    bool is_offline() const { return offline_; }
     void accept(const int16_t* pcm, size_t count);  // 16 kHz mono
-    std::string text();                             // current hypothesis
+    std::string text();                             // current hypothesis (empty for offline models)
     std::string finish(bool skip_tail = false);     // flush the tail and return the final text
 
 private:
     friend class OfflineAsr;
-    OfflineAsrStream(OfflineAsr& owner, const void* stream) : owner_(owner), stream_(stream) {}
+    OfflineAsrStream(OfflineAsr& owner, const void* stream, bool offline)
+        : owner_(owner), stream_(stream), offline_(offline) {}
     OfflineAsr& owner_;
     const void* stream_ = nullptr;
+    bool offline_ = false;
     bool leading_fed_ = false;
     bool finished_ = false;
     std::vector<float> scratch_;
+    std::vector<float> offline_pcm_;
+    std::string cached_text_;
 };
 }

@@ -17,6 +17,7 @@ namespace openstation {
 struct WakeWordSettings {
     bool enabled = true;
     bool kws_enabled = true;
+    bool prefer_open_wake_word = true;
     std::string keywords = "\xE2\x96\x81\xD0\xB0 \xD0\xBB\xD0\xB8 \xD1\x81\xD0\xB0 @\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0";
     float threshold = 0.30f;
     float score = 1.2f;
@@ -41,6 +42,7 @@ public:
     void set_paused(bool paused);
     bool is_paused() const { return paused_.load(); }
     bool is_ready() const { return ready_.load(); }
+    bool is_oww_active() const { return oww_active_.load(std::memory_order_relaxed); }
 
     void feed_audio_16k(const int16_t* samples, size_t count, float noise_rms, bool during_reply);
 
@@ -60,6 +62,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> ready_{false};
+    std::atomic<bool> oww_active_{false};
     std::atomic<float> noise_rms_{50.0f};
     std::atomic<bool> during_reply_{false};
     std::atomic<bool> vad_speech_active_{false};

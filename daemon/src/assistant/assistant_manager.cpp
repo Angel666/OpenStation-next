@@ -324,6 +324,7 @@ WakeWordSettings AssistantManager::to_ww_settings(const AssistantConfig& c,
     WakeWordSettings ww;
     const bool voice_enabled = c.enabled && c.mode == "gemini";
     ww.kws_enabled = voice_enabled && c.wake_word_enabled && !stock_active;
+    ww.prefer_open_wake_word = is_alisa_name(c.name) && c.wake_phrase != "yandex";
     ww.quick_commands = voice_enabled && c.quick_commands;
     ww.enabled = ww.kws_enabled || ww.quick_commands;
     ww.keywords = c.wake_word_enabled ? c.kws_keywords : "";
@@ -2198,6 +2199,7 @@ std::string AssistantManager::capture_local(TriggerSource src,
     bool terminal_intent = false;
     const bool remote = src == TriggerSource::Remote;
     const bool wake_src = src == TriggerSource::WakeWord;
+    const bool offline_stream = stream->is_offline();
     LocalCaptureEnd end_reason = LocalCaptureEnd::Continue;
     const char* custom_end = nullptr;
     uint64_t batches = 0;
@@ -2235,7 +2237,7 @@ std::string AssistantManager::capture_local(TriggerSource src,
             continue;
         }
         const auto activity = last_speech_ms_.load();
-        if (!batch.empty() || pending_wake_chime || now - last_text_check_ms >= 120) {
+        if (!offline_stream && (!batch.empty() || pending_wake_chime || now - last_text_check_ms >= 120)) {
             if (!batch.empty() || now - last_text_check_ms >= 120 || last_text_check_ms == 0) {
                 last_text_check_ms = now;
                 const std::string partial = utf8_to_lower_ru(trim_str(stream->text()));
@@ -2268,21 +2270,27 @@ std::string AssistantManager::capture_local(TriggerSource src,
             }
         }
         if (activity >= listen_start || (chime_played_ms > 0 && activity >= chime_played_ms)) {
+            const int64_t echo_guard_ms = offline_stream ? 420 : 650;
             const bool chime_echo_window =
-                chime_played_ms > 0 && activity <= chime_played_ms + 650 && !saw_command_after_wake;
+                chime_played_ms > 0 && activity <= chime_played_ms + echo_guard_ms && !saw_command_after_wake;
             if (!chime_echo_window) {
                 last_word = std::max(last_word, activity);
             }
         }
-        if (wake_src && !pending_wake_chime && !last_word && saw_command_after_wake &&
-            now - loop_start >= 450 &&
-            now - std::max(wake_trigger_ms, activity) >= 600) {
+        if (wake_src && !pending_wake_chime && !last_word &&
+            ((!offline_stream && saw_command_after_wake &&
+              now - loop_start >= 450 &&
+              now - std::max(wake_trigger_ms, activity) >= 600) ||
+             (offline_stream && chime_played_ms == 0 &&
+              activity >= wake_trigger_ms - 250 &&
+              now - loop_start >= 700 &&
+              now - std::max(wake_trigger_ms, activity) >= 650))) {
             custom_end = "quiet_wake_cmd";
             break;
         }
         end_reason = decide_local_capture_end({
             now, loop_start, listen_start, last_word, last_text_change_ms,
-            saw_command_after_wake, terminal_intent
+            saw_command_after_wake, terminal_intent, offline_stream
         });
         if (end_reason != LocalCaptureEnd::Continue) break;
     }
@@ -2370,9 +2378,9 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     const std::string raw_text=capture_local(src, name, pending_wake_chime, wake_trigger_ms,
                                                              turn == 0 ? initial_chime_ms : 0);
                     text=raw_text;
-                    if (src == TriggerSource::WakeWord && !text.empty()) {
+                    if ((src == TriggerSource::WakeWord || src == TriggerSource::Manual) && !text.empty()) {
                         const auto lower_cap = utf8_to_lower_ru(text);
-                        const auto cmd_lower = strip_wake_prefix(lower_cap, name, true);
+                        const auto cmd_lower = strip_wake_prefix(lower_cap, name, src == TriggerSource::WakeWord);
                         if (cmd_lower.empty()) {
                             text.clear();
                         } else if (lower_cap.size() == text.size()) {
@@ -3632,7 +3640,11 @@ json::Value AssistantManager::get_status_json() {
     Value ww = wake_word_.get_status_json();
     const bool alisa_cfg = is_alisa_name(c.name);
     const bool stock_active = is_stock_wake_active(c);
-    ww["engine"] = Value::make_str(stock_active ? "stock" : "kws");
+    if (stock_active) {
+        ww["engine"] = Value::make_str("stock");
+    } else if (!ww.get("engine")) {
+        ww["engine"] = Value::make_str("kws");
+    }
     if (alisa_cfg) {
         const size_t active = stock_phrase_index(c);
         Value available = Value::make_arr();

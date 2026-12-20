@@ -887,12 +887,19 @@ $assetSpecs = @(
     @{ Local = "$RootDir\assets\alice\models\ru-vosk-small\decoder.onnx"; Remote = "/data/local/openstation/models/ru-vosk-small/decoder.onnx"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\models\ru-vosk-small\joiner.int8.onnx"; Remote = "/data/local/openstation/models/ru-vosk-small/joiner.int8.onnx"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\models\ru-vosk-small\tokens.txt"; Remote = "/data/local/openstation/models/ru-vosk-small/tokens.txt"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\openwakeword\melspectrogram.onnx"; Remote = "/data/local/openstation/models/openwakeword/melspectrogram.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\openwakeword\embedding_model.onnx"; Remote = "/data/local/openstation/models/openwakeword/embedding_model.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\openwakeword\alisa.onnx"; Remote = "/data/local/openstation/models/openwakeword/alisa.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\zipformer-ru\encoder.int8.onnx"; Remote = "/data/local/openstation/models/zipformer-ru/encoder.int8.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\zipformer-ru\decoder.onnx"; Remote = "/data/local/openstation/models/zipformer-ru/decoder.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\zipformer-ru\joiner.int8.onnx"; Remote = "/data/local/openstation/models/zipformer-ru/joiner.int8.onnx"; Mode = "644" },
+    @{ Local = "$RootDir\assets\alice\models\zipformer-ru\tokens.txt"; Remote = "/data/local/openstation/models/zipformer-ru/tokens.txt"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\cacert.pem"; Remote = "/data/local/openstation/cacert.pem"; Mode = "644" },
     @{ Local = "$RootDir\assets\ym_app.tar.gz"; Remote = "/data/local/openstation/ym_app.tar.gz"; Mode = "644" }
 )
 
 $probeLines = @(
-    "mkdir -p /data/local/openstation/lib /data/local/openstation/models/ru-vosk-small"
+    "mkdir -p /data/local/openstation/lib /data/local/openstation/models/ru-vosk-small /data/local/openstation/models/openwakeword /data/local/openstation/models/zipformer-ru"
 )
 foreach ($sp in $assetSpecs) {
     $r = $sp.Remote

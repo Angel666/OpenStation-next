@@ -359,6 +359,25 @@ int main() {
         // Hard ceiling at 9500ms.
         LocalCaptureEndInput maxd{10500, 1000, 1000, 10400, 10300, true, false};
         assert(decide_local_capture_end(maxd) == LocalCaptureEnd::MaxDuration);
+
+        // Offline non-streaming mode (zipformer-ru): VAD endpointing ignores partial text flags.
+        LocalCaptureEndInput off_early_listen{1700, 1000, 1000, 1050, 0, false, false, true};
+        assert(decide_local_capture_end(off_early_listen) == LocalCaptureEnd::Continue);
+
+        LocalCaptureEndInput off_early_sil{1800, 1000, 1000, 1300, 0, false, false, true};
+        assert(decide_local_capture_end(off_early_sil) == LocalCaptureEnd::Continue);
+
+        LocalCaptureEndInput off_term_ignored{1500, 1000, 1000, 1450, 1050, true, true, true};
+        assert(decide_local_capture_end(off_term_ignored) == LocalCaptureEnd::Continue);
+
+        LocalCaptureEndInput off_vad{1800, 1000, 1000, 1200, 0, false, false, true};
+        assert(decide_local_capture_end(off_vad) == LocalCaptureEnd::VadSilence);
+
+        LocalCaptureEndInput off_empty{4200, 1000, 1000, 0, 0, false, false, true};
+        assert(decide_local_capture_end(off_empty) == LocalCaptureEnd::NoSpeech);
+
+        LocalCaptureEndInput off_max{10500, 1000, 1000, 10400, 0, false, false, true};
+        assert(decide_local_capture_end(off_max) == LocalCaptureEnd::MaxDuration);
     }
 
     return 0;

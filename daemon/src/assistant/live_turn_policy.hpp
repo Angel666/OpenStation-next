@@ -337,9 +337,27 @@ struct LocalCaptureEndInput {
     int64_t last_text_change_ms = 0;
     bool saw_command = false;
     bool terminal_intent = false;
+    bool offline_mode = false;
 };
 
 inline LocalCaptureEnd decide_local_capture_end(const LocalCaptureEndInput& in) {
+    if (in.offline_mode) {
+        // Non-streaming ASR (zipformer-ru) decodes once at the end of capture, so endpointing
+        // relies on VAD speech activity rather than partial transcript updates.
+        if (in.last_word_ms > 0 &&
+            in.now_ms - in.last_word_ms >= 600 &&
+            in.now_ms - in.listen_start_ms >= 750) {
+            return LocalCaptureEnd::VadSilence;
+        }
+        if (in.last_word_ms <= 0 &&
+            in.now_ms - in.listen_start_ms >= 3200) {
+            return LocalCaptureEnd::NoSpeech;
+        }
+        if (in.now_ms - in.loop_start_ms >= 9500) {
+            return LocalCaptureEnd::MaxDuration;
+        }
+        return LocalCaptureEnd::Continue;
+    }
     if (in.terminal_intent && in.last_text_change_ms > 0 &&
         in.now_ms - in.last_text_change_ms >= 380 &&
         in.now_ms - in.loop_start_ms >= 420) {

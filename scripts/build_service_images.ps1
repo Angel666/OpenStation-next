@@ -233,6 +233,9 @@ $RequiredAssets = @(
     @{ Name = "models/ru-vosk-small/decoder.onnx"; Path = "$RootDir\assets\alice\models\ru-vosk-small\decoder.onnx"; Mode = 0x1A4 },
     @{ Name = "models/ru-vosk-small/joiner.int8.onnx"; Path = "$RootDir\assets\alice\models\ru-vosk-small\joiner.int8.onnx"; Mode = 0x1A4 },
     @{ Name = "models/ru-vosk-small/tokens.txt"; Path = "$RootDir\assets\alice\models\ru-vosk-small\tokens.txt"; Mode = 0x1A4 },
+    @{ Name = "models/openwakeword/melspectrogram.onnx"; Path = "$RootDir\assets\alice\models\openwakeword\melspectrogram.onnx"; Mode = 0x1A4 },
+    @{ Name = "models/openwakeword/embedding_model.onnx"; Path = "$RootDir\assets\alice\models\openwakeword\embedding_model.onnx"; Mode = 0x1A4 },
+    @{ Name = "models/openwakeword/alisa.onnx"; Path = "$RootDir\assets\alice\models\openwakeword\alisa.onnx"; Mode = 0x1A4 },
     @{ Name = "cacert.pem"; Path = "$RootDir\assets\alice\cacert.pem"; Mode = 0x1A4 },
     @{ Name = "ym_app.tar.gz"; Path = "$RootDir\assets\ym_app.tar.gz"; Mode = 0x1A4 }
 )
@@ -378,7 +381,7 @@ try {
 
   OS_SYS=/system/openstation
   OS_DATA=/data/local/openstation
-  mkdir -p "$OS_DATA" "$OS_DATA/lib" "$OS_DATA/models/ru-vosk-small" "$OS_DATA/backup"
+  mkdir -p "$OS_DATA" "$OS_DATA/lib" "$OS_DATA/models/ru-vosk-small" "$OS_DATA/models/openwakeword" "$OS_DATA/backup"
 
   if [ -d "$OS_SYS" ]; then
     ROM_VER=$(cat "$OS_SYS/VERSION" 2>/dev/null | tr -d ' \r\n')
@@ -427,7 +430,7 @@ try {
       fi
     done
 
-    for f in cacert.pem models/silero_vad.int8.onnx models/ru-vosk-small/encoder.int8.onnx models/ru-vosk-small/decoder.onnx models/ru-vosk-small/joiner.int8.onnx models/ru-vosk-small/tokens.txt; do
+    for f in cacert.pem models/silero_vad.int8.onnx models/ru-vosk-small/encoder.int8.onnx models/ru-vosk-small/decoder.onnx models/ru-vosk-small/joiner.int8.onnx models/ru-vosk-small/tokens.txt models/openwakeword/melspectrogram.onnx models/openwakeword/embedding_model.onnx models/openwakeword/alisa.onnx; do
       if [ -f "$OS_SYS/$f" ] && { [ ! -s "$OS_DATA/$f" ] || [ "$NEED_SEED_BIN" -eq 1 ]; }; then
         cp -f "$OS_SYS/$f" "$OS_DATA/$f"
         chmod 644 "$OS_DATA/$f"

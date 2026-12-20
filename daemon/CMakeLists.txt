@@ -53,6 +53,7 @@ if(ANDROID)
         src/assistant/tls_ws_client.cpp
         src/assistant/proxy_selector.cpp
         src/assistant/wake_word.cpp
+        src/assistant/open_wake_word.cpp
         src/assistant/offline_asr.cpp
         src/assistant/dictation_manager.cpp
         src/assistant/timer_manager.cpp
@@ -184,6 +185,7 @@ if(OPENSTATION_BUILD_TESTS)
         alerts_logic_test
         local_address_test
         misc_universal_test
+        open_wake_word_test
         loopback_channels_test
         ota_health_test
         playback_gap_policy_test

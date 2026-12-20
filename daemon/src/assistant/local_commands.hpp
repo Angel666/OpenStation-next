@@ -219,6 +219,7 @@ inline bool is_terminal_local_intent(const Intent& intent) {
                 case QuickCommand::RadioNext:
                 case QuickCommand::RadioPrev:
                 case QuickCommand::RadioStop:
+                case QuickCommand::Stop:
                 case QuickCommand::Seek:
                     return true;
                 default:

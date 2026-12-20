@@ -1,4 +1,6 @@
 #include "assistant/wake_word.hpp"
+#include "assistant/open_wake_word.hpp"
+#include "assistant/open_wake_word_policy.hpp"
 #include "assistant/wake_word_policy.hpp"
 #include "assistant/wake_word_tokens.hpp"
 #include "hw/voice_gain_policy.hpp"
@@ -20,8 +22,11 @@ namespace {
 
 constexpr const char* kLibOrTPath = "/data/local/openstation/lib/libonnxruntime.so";
 constexpr const char* kLibSherpaPath = "/data/local/openstation/lib/libsherpa-onnx-c-api.so";
-constexpr const char* kVadModelPath = "/data/local/openstation/models/silero_vad.int8.onnx";
-constexpr const char* kKwsDir = "/data/local/openstation/models/ru-vosk-small";
+constexpr const char* kVadModelData = "/data/local/openstation/models/silero_vad.int8.onnx";
+constexpr const char* kVadModelSys = "/system/openstation/models/silero_vad.int8.onnx";
+constexpr const char* kKwsDirData = "/data/local/openstation/models/ru-vosk-small";
+constexpr const char* kKwsDirSys = "/system/openstation/models/ru-vosk-small";
+constexpr const char* kOwwAlisaKeyword = "\xD0\xB0\xD0\xBB\xD0\xB8\xD1\x81\xD0\xB0";
 
 struct SherpaApi {
     void* ort_handle = nullptr;
@@ -122,6 +127,25 @@ bool file_readable(const std::string& p) {
     return access(p.c_str(), R_OK) == 0;
 }
 
+std::string find_vad_model() {
+    if (file_readable(kVadModelData)) return kVadModelData;
+    if (file_readable(kVadModelSys)) return kVadModelSys;
+    return {};
+}
+
+std::string find_kws_dir() {
+    for (const char* dir : {kKwsDirData, kKwsDirSys}) {
+        const std::string d(dir);
+        if (file_readable(d + "/encoder.int8.onnx") &&
+            file_readable(d + "/decoder.onnx") &&
+            file_readable(d + "/joiner.int8.onnx") &&
+            file_readable(d + "/tokens.txt")) {
+            return d;
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 WakeWordEngine::~WakeWordEngine() {
@@ -190,6 +214,7 @@ void WakeWordEngine::update_settings(const WakeWordSettings& settings) {
     std::lock_guard<std::mutex> lk(cfg_mu_);
     if (settings.enabled != settings_.enabled ||
         settings.kws_enabled != settings_.kws_enabled ||
+        settings.prefer_open_wake_word != settings_.prefer_open_wake_word ||
         settings.quick_commands != settings_.quick_commands ||
         settings.keywords != settings_.keywords ||
         std::abs(settings.threshold - settings_.threshold) > 1e-4f ||
@@ -253,6 +278,7 @@ json::Value WakeWordEngine::get_status_json() {
     obj["paused"] = Value::make_bool(paused_.load());
     obj["vadSpeech"] = Value::make_bool(vad_speech_active_.load());
     obj["detections"] = Value::make_int(static_cast<int64_t>(detections_.load()));
+    obj["engine"] = Value::make_str(oww_active_.load(std::memory_order_relaxed) ? "openwakeword" : "kws");
     {
         std::lock_guard<std::mutex> lk(stat_mu_);
         obj["status"] = Value::make_str(status_str_);
@@ -276,28 +302,24 @@ void WakeWordEngine::worker_loop() {
         }
     }
 
-    const std::string enc_path = std::string(kKwsDir) + "/encoder.int8.onnx";
-    const std::string dec_path = std::string(kKwsDir) + "/decoder.onnx";
-    const std::string join_path = std::string(kKwsDir) + "/joiner.int8.onnx";
-    const std::string tok_path = std::string(kKwsDir) + "/tokens.txt";
-
-    for (const auto& req_file : {std::string(kVadModelPath), enc_path, dec_path, join_path, tok_path}) {
-        if (!file_readable(req_file)) {
-            LOGW("WakeWord", "Missing model file: %s (offline wake word disabled)", req_file.c_str());
-            set_status("model_missing: " + req_file);
-            return;
-        }
+    const std::string vad_path = find_vad_model();
+    if (vad_path.empty()) {
+        LOGW("WakeWord", "Missing VAD model file: %s (offline wake word disabled)", kVadModelData);
+        set_status(std::string("model_missing: ") + kVadModelData);
+        return;
     }
 
     SentencePieceTokenizer tokenizer;
-    if (!tokenizer.load_tokens_file(tok_path)) {
-        LOGW("WakeWord", "Failed to parse SentencePiece tokens from %s", tok_path.c_str());
-    }
+    bool tokenizer_loaded = false;
 
     const SherpaOnnxVoiceActivityDetector* vad = nullptr;
     const SherpaOnnxKeywordSpotter* kws = nullptr;
     const SherpaOnnxOnlineStream* kws_stream = nullptr;
     const SherpaOnnxOnlineStream* playback_stream = nullptr;
+    OpenWakeWord oww;
+    OpenWakeWordState oww_mic_state;
+    OpenWakeWordState oww_playback_state;
+    bool oww_active = false;
 
     auto destroy_engines = [&]() {
         if (kws_stream) { g_sherpa.destroyOnlineStream(kws_stream); kws_stream = nullptr; }
@@ -307,6 +329,11 @@ void WakeWordEngine::worker_loop() {
         }
         if (kws) { g_sherpa.destroyKws(kws); kws = nullptr; }
         if (vad) { g_sherpa.destroyVad(vad); vad = nullptr; }
+        oww.unload();
+        oww_mic_state.reset();
+        oww_playback_state.reset();
+        oww_active = false;
+        oww_active_.store(false, std::memory_order_relaxed);
         ready_.store(false);
         vad_speech_active_.store(false);
     };
@@ -327,7 +354,7 @@ void WakeWordEngine::worker_loop() {
 
         SherpaOnnxVadModelConfig vad_cfg {};
         memset(&vad_cfg, 0, sizeof(vad_cfg));
-        vad_cfg.silero_vad.model = kVadModelPath;
+        vad_cfg.silero_vad.model = vad_path.c_str();
         vad_cfg.silero_vad.threshold = vad_thr;
         vad_cfg.silero_vad.min_silence_duration = 0.45f;
         vad_cfg.silero_vad.min_speech_duration = 0.04f;
@@ -346,49 +373,95 @@ void WakeWordEngine::worker_loop() {
         }
 
         if (cur.kws_enabled) {
-            std::string kw_buf = normalize_keywords_buf(cur.keywords, &tokenizer);
-
-            SherpaOnnxKeywordSpotterConfig kws_cfg {};
-            memset(&kws_cfg, 0, sizeof(kws_cfg));
-            kws_cfg.feat_config.sample_rate = 16000;
-            kws_cfg.feat_config.feature_dim = 80;
-            kws_cfg.model_config.transducer.encoder = enc_path.c_str();
-            kws_cfg.model_config.transducer.decoder = dec_path.c_str();
-            kws_cfg.model_config.transducer.joiner = join_path.c_str();
-            kws_cfg.model_config.tokens = tok_path.c_str();
-            kws_cfg.model_config.num_threads = std::clamp(cur.num_threads, 1, 4);
-            kws_cfg.model_config.provider = "cpu";
-            kws_cfg.model_config.debug = 0;
-            kws_cfg.max_active_paths = 4;
-            kws_cfg.num_trailing_blanks = 1;
-            kws_cfg.keywords_score = cur.score;
-            kws_cfg.keywords_threshold = eff_kws_thr;
-            kws_cfg.keywords_file = nullptr;
-            kws_cfg.keywords_buf = kw_buf.c_str();
-            kws_cfg.keywords_buf_size = static_cast<int32_t>(kw_buf.size());
-
-            kws = g_sherpa.createKws(&kws_cfg);
-            if (!kws) {
-                destroy_engines();
-                set_status("error: createKws failed");
-                LOGE("WakeWord", "Failed to create KeywordSpotter (check tokens/keywords)");
-                return false;
+            if (cur.prefer_open_wake_word) {
+                const std::string oww_dir = OpenWakeWord::find_model_dir();
+                if (!oww_dir.empty()) {
+                    std::string oww_err;
+                    if (oww.load(oww_dir, cur.num_threads, oww_err)) {
+                        oww_active = true;
+                        oww_active_.store(true, std::memory_order_relaxed);
+                        active_eff_kws_thr = effective_oww_threshold(cur.threshold, cur.mic_sensitivity, false);
+                    } else {
+                        LOGW("WakeWord", "OpenWakeWord load failed (%s), falling back to Sherpa KWS",
+                             oww_err.c_str());
+                    }
+                }
             }
-            kws_stream = g_sherpa.createKwsStream(kws);
-            if (!kws_stream) {
-                destroy_engines();
-                set_status("error: createKwsStream failed");
-                return false;
+
+            if (!oww_active) {
+                const std::string kws_dir = find_kws_dir();
+                if (kws_dir.empty()) {
+                    destroy_engines();
+                    set_status(std::string("model_missing: ") + kKwsDirData);
+                    LOGW("WakeWord", "Neither OpenWakeWord nor Sherpa KWS models found");
+                    return false;
+                }
+                const std::string enc_path = kws_dir + "/encoder.int8.onnx";
+                const std::string dec_path = kws_dir + "/decoder.onnx";
+                const std::string join_path = kws_dir + "/joiner.int8.onnx";
+                const std::string tok_path = kws_dir + "/tokens.txt";
+                if (!tokenizer_loaded) {
+                    if (!tokenizer.load_tokens_file(tok_path)) {
+                        LOGW("WakeWord", "Failed to parse SentencePiece tokens from %s", tok_path.c_str());
+                    } else {
+                        tokenizer_loaded = true;
+                    }
+                }
+                std::string kw_buf = normalize_keywords_buf(cur.keywords, tokenizer_loaded ? &tokenizer : nullptr);
+
+                SherpaOnnxKeywordSpotterConfig kws_cfg {};
+                memset(&kws_cfg, 0, sizeof(kws_cfg));
+                kws_cfg.feat_config.sample_rate = 16000;
+                kws_cfg.feat_config.feature_dim = 80;
+                kws_cfg.model_config.transducer.encoder = enc_path.c_str();
+                kws_cfg.model_config.transducer.decoder = dec_path.c_str();
+                kws_cfg.model_config.transducer.joiner = join_path.c_str();
+                kws_cfg.model_config.tokens = tok_path.c_str();
+                kws_cfg.model_config.num_threads = std::clamp(cur.num_threads, 1, 4);
+                kws_cfg.model_config.provider = "cpu";
+                kws_cfg.model_config.debug = 0;
+                kws_cfg.max_active_paths = 4;
+                kws_cfg.num_trailing_blanks = 1;
+                kws_cfg.keywords_score = cur.score;
+                kws_cfg.keywords_threshold = eff_kws_thr;
+                kws_cfg.keywords_file = nullptr;
+                kws_cfg.keywords_buf = kw_buf.c_str();
+                kws_cfg.keywords_buf_size = static_cast<int32_t>(kw_buf.size());
+
+                kws = g_sherpa.createKws(&kws_cfg);
+                if (!kws) {
+                    destroy_engines();
+                    set_status("error: createKws failed");
+                    LOGE("WakeWord", "Failed to create KeywordSpotter (check tokens/keywords)");
+                    return false;
+                }
+                kws_stream = g_sherpa.createKwsStream(kws);
+                if (!kws_stream) {
+                    destroy_engines();
+                    set_status("error: createKwsStream failed");
+                    return false;
+                }
             }
         }
 
         ready_.store(true);
         set_status(cur.kws_enabled ? "listening" : "vad_only");
-        LOGI("WakeWord", "Initialized (sherpa %s, kws=%s, quick=%s, kwsThr=%.2f, vadThr=%.2f, sens=%d%%)",
-             g_sherpa.getVersion ? g_sherpa.getVersion() : "?",
-             cur.kws_enabled ? "on" : "off",
-             cur.quick_commands ? "on" : "off",
-             eff_kws_thr, vad_thr, cur.mic_sensitivity);
+        if (oww_active) {
+            LOGI("WakeWord",
+                 "Initialized OpenWakeWord (dir=%s, thr=%.2f, strict=%.2f, vadThr=%.2f, sens=%d%%, quick=%s)",
+                 oww.model_dir().c_str(),
+                 active_eff_kws_thr,
+                 effective_oww_threshold(cur.threshold, cur.mic_sensitivity, true),
+                 vad_thr,
+                 cur.mic_sensitivity,
+                 cur.quick_commands ? "on" : "off");
+        } else {
+            LOGI("WakeWord", "Initialized (sherpa %s, kws=%s, quick=%s, kwsThr=%.2f, vadThr=%.2f, sens=%d%%)",
+                 g_sherpa.getVersion ? g_sherpa.getVersion() : "?",
+                 cur.kws_enabled ? "on" : "off",
+                 cur.quick_commands ? "on" : "off",
+                 eff_kws_thr, vad_thr, cur.mic_sensitivity);
+        }
         return true;
     };
 
@@ -401,7 +474,7 @@ void WakeWordEngine::worker_loop() {
     create_engines(cur_cfg);
 
     constexpr size_t kVadWin = 512;      // 32 ms @ 16 kHz
-    constexpr size_t kLeadInWins = 16; // 512 ms pre-speech context
+    constexpr size_t kLeadInWins = 25;   // 800 ms pre-speech context (10 x 1280 OWW chunks)
     constexpr size_t kLeadInMax = kLeadInWins * kVadWin;
 
     std::vector<float> batch;
@@ -422,18 +495,30 @@ void WakeWordEngine::worker_loop() {
             lead_count += kVadWin;
         }
     };
-    auto feed_lead_to_kws = [&]() {
-        if (lead_count == 0) return;
+    auto feed_lead_to_kws = [&](bool strict_mode) -> bool {
+        if (lead_count == 0) return false;
         size_t start = (lead_head + kLeadInMax - lead_count) % kLeadInMax;
         size_t first = std::min(lead_count, kLeadInMax - start);
-        if (first > 0) {
-            g_sherpa.streamAccept(kws_stream, 16000, lead_ring.data() + start, static_cast<int32_t>(first));
-        }
         size_t second = lead_count - first;
-        if (second > 0) {
-            g_sherpa.streamAccept(kws_stream, 16000, lead_ring.data(), static_cast<int32_t>(second));
+        bool triggered = false;
+        if (oww_active) {
+            const float thr = effective_oww_threshold(cur_cfg.threshold, cur_cfg.mic_sensitivity, strict_mode);
+            if (first > 0) {
+                triggered = oww.process_norm(oww_mic_state, lead_ring.data() + start, first, thr, strict_mode);
+            }
+            if (!triggered && second > 0) {
+                triggered = oww.process_norm(oww_mic_state, lead_ring.data(), second, thr, strict_mode);
+            }
+        } else if (kws && kws_stream) {
+            if (first > 0) {
+                g_sherpa.streamAccept(kws_stream, 16000, lead_ring.data() + start, static_cast<int32_t>(first));
+            }
+            if (second > 0) {
+                g_sherpa.streamAccept(kws_stream, 16000, lead_ring.data(), static_cast<int32_t>(second));
+            }
         }
         lead_count = 0;
+        return triggered;
     };
 
     auto is_speaker_playback_running = []() -> bool {
@@ -510,6 +595,7 @@ void WakeWordEngine::worker_loop() {
     const std::array<float, 5120> playback_lead{};
     auto reset_playback_state = [&] {
         if (kws && playback_stream) g_sherpa.resetKwsStream(kws, playback_stream);
+        oww_playback_state.reset();
         last_playback_audio = {};
         playback_wakes.clear();
         pending_wake = {};
@@ -596,37 +682,58 @@ void WakeWordEngine::worker_loop() {
             idle_gate.reset();
             if (vad) g_sherpa.vadReset(vad);
             if (kws && kws_stream) g_sherpa.resetKwsStream(kws, kws_stream);
+            oww_mic_state.reset();
             reset_playback_state();
             vad_speech_active_.store(false);
         }
 
         if (!ready_ || paused_) continue;
 
-        if (!playback_batch.empty() && kws) {
+        if (!playback_batch.empty() && (oww_active || kws)) {
             const auto now = Clock::now();
-            if (!playback_stream) playback_stream = g_sherpa.createKwsStream(kws);
-            if (playback_stream) {
+            if (oww_active) {
                 if (now - last_playback_audio > std::chrono::milliseconds(350)) {
-                    g_sherpa.resetKwsStream(kws, playback_stream);
-                    g_sherpa.streamAccept(playback_stream, 16000, playback_lead.data(),
-                                          static_cast<int32_t>(playback_lead.size()));
+                    oww_playback_state.reset();
+                    const float pb_thr_init = std::max(
+                        0.35f, effective_oww_threshold(cur_cfg.threshold, cur_cfg.mic_sensitivity, false) - 0.05f);
+                    oww.process_norm(oww_playback_state, playback_lead.data(), playback_lead.size(),
+                                     pb_thr_init, false);
                 }
-                g_sherpa.streamAccept(playback_stream, 16000, playback_batch.data(),
-                                      static_cast<int32_t>(playback_batch.size()));
-                while (g_sherpa.isKwsReady(kws, playback_stream)) {
-                    g_sherpa.decodeKws(kws, playback_stream);
-                    const auto* result = g_sherpa.getKwsResult(kws, playback_stream);
-                    if (result && result->keyword && result->keyword[0] != '\0') {
-                        std::string keyword = result->keyword;
-                        g_sherpa.destroyKwsResult(result);
-                        g_sherpa.resetKwsStream(kws, playback_stream);
-                        if (std::find(playback_wakes.begin(), playback_wakes.end(), keyword) == playback_wakes.end()) {
-                            playback_wakes.push_back(std::move(keyword));
-                            LOGI("WakeWord", "Detected wake word in speaker reference");
-                        }
-                        break;
+                const float pb_thr = std::max(
+                    0.35f, effective_oww_threshold(cur_cfg.threshold, cur_cfg.mic_sensitivity, false) - 0.05f);
+                if (oww.process_norm(oww_playback_state, playback_batch.data(), playback_batch.size(),
+                                     pb_thr, false)) {
+                    oww_playback_state.gate.reset();
+                    if (std::find(playback_wakes.begin(), playback_wakes.end(), kOwwAlisaKeyword) == playback_wakes.end()) {
+                        playback_wakes.emplace_back(kOwwAlisaKeyword);
+                        LOGI("WakeWord", "Detected wake word in speaker reference (oww)");
                     }
-                    if (result) g_sherpa.destroyKwsResult(result);
+                }
+            } else if (kws) {
+                if (!playback_stream) playback_stream = g_sherpa.createKwsStream(kws);
+                if (playback_stream) {
+                    if (now - last_playback_audio > std::chrono::milliseconds(350)) {
+                        g_sherpa.resetKwsStream(kws, playback_stream);
+                        g_sherpa.streamAccept(playback_stream, 16000, playback_lead.data(),
+                                              static_cast<int32_t>(playback_lead.size()));
+                    }
+                    g_sherpa.streamAccept(playback_stream, 16000, playback_batch.data(),
+                                          static_cast<int32_t>(playback_batch.size()));
+                    while (g_sherpa.isKwsReady(kws, playback_stream)) {
+                        g_sherpa.decodeKws(kws, playback_stream);
+                        const auto* result = g_sherpa.getKwsResult(kws, playback_stream);
+                        if (result && result->keyword && result->keyword[0] != '\0') {
+                            std::string keyword = result->keyword;
+                            g_sherpa.destroyKwsResult(result);
+                            g_sherpa.resetKwsStream(kws, playback_stream);
+                            if (std::find(playback_wakes.begin(), playback_wakes.end(), keyword) == playback_wakes.end()) {
+                                playback_wakes.push_back(std::move(keyword));
+                                LOGI("WakeWord", "Detected wake word in speaker reference");
+                            }
+                            break;
+                        }
+                        if (result) g_sherpa.destroyKwsResult(result);
+                    }
                 }
             }
             last_playback_audio = now;
@@ -666,7 +773,7 @@ void WakeWordEngine::worker_loop() {
             const bool collect_commands = cur_cfg.quick_commands && quick_cb_;
 
             // Adaptive idle energy gate: bypass Silero VAD ONNX on stationary room noise
-            // while keeping 512ms wake + quick-command pre-roll rings continuously filled.
+            // while keeping 800ms wake + quick-command pre-roll rings continuously filled.
             if (idle_gate.should_bypass_vad(rms_i16, peak_i16, cur_noise_rms,
                                             cur_cfg.mic_sensitivity,
                                             speaker_playing, kws_active,
@@ -741,36 +848,97 @@ void WakeWordEngine::worker_loop() {
                 music_cont_wins = 0;
             }
 
+            auto handle_oww_hit = [&](float peak_score) {
+                oww_mic_state.reset();
+                kws_active = false;
+                hangover_wins = 0;
+                active_energy_wins = 0;
+                music_cont_wins = 0;
+                lead_count = 0;
+
+                const auto now = Clock::now();
+                const bool reply_flag = during_reply_.load(std::memory_order_relaxed);
+                char score_buf[32];
+                std::snprintf(score_buf, sizeof(score_buf), "oww:%.2f", peak_score);
+                if (reply_flag && now - last_playback_audio <= std::chrono::milliseconds(300)) {
+                    if (pending_wake.hit.empty()) {
+                        pending_wake.hit = kOwwAlisaKeyword;
+                        pending_wake.tokens = score_buf;
+                        pending_wake.token_count = 1;
+                        pending_wake.span_sec = 0.0f;
+                        pending_wake.max_gap_sec = 0.0f;
+                        pending_wake.was_during_reply = reply_flag;
+                        pending_wake.speaker_active = speaker_playing;
+                        pending_deadline = now + std::chrono::milliseconds(110);
+                    }
+                } else {
+                    emit_wake(kOwwAlisaKeyword, now, reply_flag, speaker_playing,
+                              1, score_buf, 0.0f, 0.0f);
+                }
+            };
+
             bool fed_current = false;
-            if (kws && kws_stream) {
+            if (oww_active || (kws && kws_stream)) {
+                const bool strict_oww = speaker_playing || during_reply_.load(std::memory_order_relaxed);
+                const float cur_oww_thr = effective_oww_threshold(
+                    cur_cfg.threshold, cur_cfg.mic_sensitivity, strict_oww);
+
                 if (speech) {
+                    bool triggered = false;
+                    float peak_score = 0.0f;
                     if (!kws_active) {
-                        feed_lead_to_kws();
+                        triggered = feed_lead_to_kws(strict_oww);
+                        if (triggered) peak_score = oww_mic_state.max_score;
                         kws_active = true;
                         music_cont_wins = 0;
                     }
-                    hangover_wins = 20; // ~640 ms KWS tail across syllables ("а-ли-са") and playback stop
-                    g_sherpa.streamAccept(kws_stream, 16000, win, static_cast<int32_t>(kVadWin));
+                    hangover_wins = oww_active ? 50 : 20;
+                    if (!triggered) {
+                        if (oww_active) {
+                            triggered = oww.process_norm(
+                                oww_mic_state, win, kVadWin, cur_oww_thr, strict_oww, &peak_score);
+                        } else {
+                            g_sherpa.streamAccept(kws_stream, 16000, win, static_cast<int32_t>(kVadWin));
+                        }
+                    }
                     fed_current = true;
-                    if (continuous_audio) {
-                        // Maintain rolling 512 ms context and refresh long continuous music streams ~every 30s
+
+                    if (oww_active && triggered) {
+                        handle_oww_hit(peak_score);
+                    } else if (!oww_active && continuous_audio) {
+                        // Maintain rolling 800 ms context and refresh long continuous music streams ~every 30s
                         // at an energy dip so transducer decoder state stays bounded without blind spots.
                         push_lead_win(win);
                         if (++music_cont_wins >= 937 &&
                             (mean_sq <= avg_music_sq * 0.85f || music_cont_wins >= 1250)) {
                             g_sherpa.resetKwsStream(kws, kws_stream);
-                            feed_lead_to_kws();
+                            feed_lead_to_kws(strict_oww);
                             music_cont_wins = 0;
                         }
                     }
                 } else if (kws_active && hangover_wins > 0) {
-                    g_sherpa.streamAccept(kws_stream, 16000, win, static_cast<int32_t>(kVadWin));
+                    bool triggered = false;
+                    float peak_score = 0.0f;
+                    if (oww_active) {
+                        triggered = oww.process_norm(
+                            oww_mic_state, win, kVadWin, cur_oww_thr, strict_oww, &peak_score);
+                    } else {
+                        g_sherpa.streamAccept(kws_stream, 16000, win, static_cast<int32_t>(kVadWin));
+                    }
                     fed_current = true;
-                    --hangover_wins;
-                    if (hangover_wins == 0) {
-                        kws_active = false;
-                        music_cont_wins = 0;
-                        g_sherpa.resetKwsStream(kws, kws_stream);
+                    if (oww_active && triggered) {
+                        handle_oww_hit(peak_score);
+                    } else {
+                        --hangover_wins;
+                        if (hangover_wins == 0) {
+                            kws_active = false;
+                            music_cont_wins = 0;
+                            if (oww_active) {
+                                oww_mic_state.reset();
+                            } else {
+                                g_sherpa.resetKwsStream(kws, kws_stream);
+                            }
+                        }
                     }
                 }
 
@@ -778,7 +946,7 @@ void WakeWordEngine::worker_loop() {
                     push_lead_win(win);
                 }
 
-                if (kws_active || hangover_wins > 0) {
+                if (!oww_active && kws && kws_stream && (kws_active || hangover_wins > 0)) {
                     while (g_sherpa.isKwsReady(kws, kws_stream)) {
                         g_sherpa.decodeKws(kws, kws_stream);
                         const SherpaOnnxKeywordResult* res = g_sherpa.getKwsResult(kws, kws_stream);
