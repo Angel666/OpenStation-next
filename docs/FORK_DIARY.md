@@ -69,6 +69,13 @@
      - Исправлена D-pad навигация на **`Главная`**: на каждой полке (`LazyRow` каналов и `Избранные APK`) добавлены `.focusRestorer(firstCardFocus)` и явный переход вниз с Погоды и кнопок заголовка полки (`Каналы` / `Открыть` / `Все приложения`) на первую плитку строки (`idx == 0`) вместо попадания в середину ряда.
      - В **`Настройки → Станция`** (`SettingsScreen.kt`) удалена дублирующая плитка `Веб-пульт (QR)` из блока *«Система и обслуживание»* (QR-код оставлен в карточке сведений о станции справа, нижний ряд выровнен в 3 колонки).
    - Обновлён `HomePageOrderTest.kt` (`89 passed` в `:app:testDebugUnitTest`).
+5. **Перевод интернет-радио на Media3 ExoPlayer (`RadioPlayer.kt`, `RadioStreamProxy.kt`, `app/build.gradle.kts`, `RadioStreamProxyTest.kt`):**
+   - `RadioPlayer.kt` полностью переведён с legacy `MediaPlayer` и однопоточного `AdtsAacStreamPlayer` на `androidx.media3:media3-exoplayer:1.8.0` + `media3-exoplayer-hls:1.8.0` по архитектуре `YandexMusicPlayer`:
+     - выделенный `HandlerThread("RadioExoPlayer")` + `exoHandler`;
+     - `DefaultAudioTrackBufferSizeProvider` (`minPcmBufferDurationUs = 750_000`, `maxPcmBufferDurationUs = 1_500_000`) и `DefaultLoadControl` (`minBufferMs = 15_000`, `maxBufferMs = 50_000`, `bufferForPlaybackMs = 1_500`, `bufferForPlaybackAfterRebufferMs = 3_000`, `backBuffer = 0`);
+     - `WifiManager.WifiLock` (`WIFI_MODE_FULL_HIGH_PERF`) + `setWakeMode(C.WAKE_MODE_NETWORK)` + `DefaultLoadErrorHandlingPolicy(4)`.
+   - `RadioStreamProxy.kt` теперь пропускает через loopback-прокси (`127.0.0.1`) не только MP3/OGG, но и потоки `AAC`/`AAC+`, вырезая блоки ICY-метаданных (`windows-1251` / `UTF-8`) и выставляя точный fallback `Content-Type` (`audio/aacp` / `audio/mpeg`), а HLS `.m3u8` воспроизводится напрямую через `HlsMediaSource`.
+   - `AdtsAacStreamPlayer.kt` сохранён для обратной совместимости статических парсеров и unit-тестов (`90 passed` в `:app:testDebugUnitTest`). Проверено на реальном устройстве (`ru_record` AAC+ и `ru_rusradio` MP3 при переходах по экранам и активной заставке — без заиканий и Audio underrun).
 
 ---
 

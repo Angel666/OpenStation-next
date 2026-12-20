@@ -83,4 +83,73 @@ class RadioStreamProxyTest {
         assertEquals(0x12.toByte(), csd[0])
         assertEquals(0x10.toByte(), csd[1])
     }
+
+    @Test
+    fun routesAacAndMp3ThroughLoopbackProxyStrippingIcyMetadataWhileKeepingHlsDirect() {
+        val metaReceived = mutableListOf<Triple<String, String, String>>()
+        val proxy = RadioStreamProxy { token, artist, title ->
+            metaReceived += Triple(token, artist, title)
+        }
+        val audioPayload = byteArrayOf(0xFF.toByte(), 0xF1.toByte(), 0x50.toByte(), 0x80.toByte())
+        val icyText = "StreamTitle='Кино - Пачка сигарет';".toByteArray(Charset.forName("windows-1251"))
+        val paddedLen = ((icyText.size + 15) / 16) * 16
+        val icyBlock = ByteArray(paddedLen).also { System.arraycopy(icyText, 0, it, 0, icyText.size) }
+
+        val server = java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1"))
+        val serverThread = Thread {
+            repeat(2) {
+                server.accept().use { s ->
+                    val inp = s.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = inp.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val out = s.getOutputStream()
+                    val hdr = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: audio/aacp\r\n" +
+                        "icy-metaint: ${audioPayload.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    out.write(hdr.toByteArray(Charsets.US_ASCII))
+                    out.write(audioPayload)
+                    out.write(paddedLen / 16)
+                    out.write(icyBlock)
+                    out.write(audioPayload)
+                    out.flush()
+                }
+            }
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val preparedAac = proxy.prepareStream(
+                "http://127.0.0.1:${server.localPort}/live.aacp",
+                "Radio Record"
+            )
+            assertFalse(preparedAac.isHls)
+            assertTrue(preparedAac.isAac)
+            assertTrue(preparedAac.playableUrl.startsWith("http://127.0.0.1:"))
+
+            val conn = java.net.URL(preparedAac.playableUrl).openConnection() as java.net.HttpURLConnection
+            assertEquals(200, conn.responseCode)
+            assertEquals("audio/aacp", conn.contentType?.substringBefore(';')?.trim())
+            val receivedBytes = conn.inputStream.readBytes()
+            conn.disconnect()
+
+            assertEquals(audioPayload.size * 2, receivedBytes.size)
+            assertEquals(1, metaReceived.size)
+            assertEquals("Кино", metaReceived[0].second)
+            assertEquals("Пачка сигарет", metaReceived[0].third)
+
+            val preparedHls = proxy.prepareStream(
+                "http://127.0.0.1:${server.localPort}/playlist.m3u8",
+                "HLS Station"
+            )
+            assertTrue(preparedHls.isHls)
+            assertEquals("http://127.0.0.1:${server.localPort}/playlist.m3u8", preparedHls.playableUrl)
+        } finally {
+            proxy.stop()
+            try { server.close() } catch (_: Throwable) {}
+        }
+    }
 }

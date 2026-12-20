@@ -204,8 +204,8 @@ class RadioStreamProxy(
     }
 
     /**
-     * Resolves redirects and .pls/.m3u playlists so Stagefright/MediaPlayer always receives either
-     * a direct HLS .m3u8 URL or a clean loopback URL on 127.0.0.1 with ICY metadata stripped.
+     * Resolves redirects and .pls/.m3u playlists so ExoPlayer always receives either a direct HLS
+     * .m3u8 URL or a clean loopback URL on 127.0.0.1 (MP3/AAC/OGG) with ICY metadata stripped.
      */
     fun prepareStream(rawUrl: String, stationName: String): PreparedTarget {
         val gen = genCounter.incrementAndGet()
@@ -221,16 +221,7 @@ class RadioStreamProxy(
                 upstreamUrl = resolved.url
             )
         }
-        if (isAacStream(resolved.url, resolved.contentType)) {
-            return PreparedTarget(
-                playableUrl = resolved.url,
-                token = id,
-                isHls = false,
-                isAac = true,
-                contentType = resolved.contentType,
-                upstreamUrl = resolved.url
-            )
-        }
+        val aac = isAacStream(resolved.url, resolved.contentType)
         val localPort = start()
         if (targets.size > 6) targets.clear()
         targets[id] = StreamTarget(id, stationName, resolved.url, gen)
@@ -238,7 +229,7 @@ class RadioStreamProxy(
             playableUrl = "http://127.0.0.1:$localPort/radio/$id",
             token = id,
             isHls = false,
-            isAac = false,
+            isAac = aac,
             contentType = resolved.contentType,
             upstreamUrl = resolved.url
         )
@@ -312,6 +303,7 @@ class RadioStreamProxy(
         var upstreamConn: HttpURLConnection? = null
         try {
             sock.soTimeout = 15000
+            sock.tcpNoDelay = true
             val inp = BufferedInputStream(sock.getInputStream())
             val reqLine = readAsciiLine(inp) ?: return
             while (true) {
@@ -323,14 +315,15 @@ class RadioStreamProxy(
             val rawPath = parts.getOrNull(1) ?: ""
             val id = rawPath.substringAfter("/radio/", "").substringBefore('?')
             val target = targets[id]
-            val out = BufferedOutputStream(sock.getOutputStream())
+            val out = BufferedOutputStream(sock.getOutputStream(), 16384)
             if (target == null || genCounter.get() != target.generation) {
                 out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()
                 return
             }
             if (method == "HEAD") {
-                out.write("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n".toByteArray())
+                val headCt = if (isAacStream(target.upstreamUrl, null)) "audio/aacp" else "audio/mpeg"
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: $headCt\r\nConnection: close\r\n\r\n".toByteArray())
                 out.flush()
                 return
             }
@@ -358,14 +351,19 @@ class RadioStreamProxy(
                 out.flush()
                 return
             }
-            val ct = (conn.contentType ?: "audio/mpeg").substringBefore(';').trim().ifEmpty { "audio/mpeg" }
+            val rawCt = conn.contentType?.substringBefore(';')?.trim().orEmpty()
+            val ct = when {
+                rawCt.isNotEmpty() && !rawCt.equals("application/octet-stream", ignoreCase = true) -> rawCt
+                isAacStream(streamUrl, rawCt) -> "audio/aacp"
+                else -> "audio/mpeg"
+            }
             val metaInt = conn.getHeaderFieldInt("icy-metaint", 0)
             val headers = "HTTP/1.1 200 OK\r\nContent-Type: $ct\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             out.write(headers.toByteArray(Charsets.US_ASCII))
             out.flush()
 
-            val stream = BufferedInputStream(conn.inputStream, 16384)
-            val buf = ByteArray(8192)
+            val stream = BufferedInputStream(conn.inputStream, 32768)
+            val buf = ByteArray(16384)
             var bytesLeft = if (metaInt > 0) metaInt else Int.MAX_VALUE
             var lastEmittedMeta = ""
             while (running && genCounter.get() == target.generation) {
