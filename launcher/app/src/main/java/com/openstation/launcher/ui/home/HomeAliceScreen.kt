@@ -3,6 +3,7 @@ package com.openstation.launcher.ui.home
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +71,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.openstation.launcher.station.HomeRssPolicy
 import com.openstation.launcher.station.TvChannelShelf
 import com.openstation.launcher.station.TvChannelsRepository
 import com.openstation.launcher.station.TvRecommendationItem
@@ -105,6 +107,7 @@ fun HomeAliceScreen(
     onEqAdjustingChanged: (Boolean) -> Unit,
     onToggleBt: () -> Unit,
     onOpenWeather: () -> Unit,
+    onOpenRssReader: () -> Unit,
     onFindRemote: () -> Unit
 ) {
     val palette = LocalOpenStationPalette.current
@@ -121,16 +124,18 @@ fun HomeAliceScreen(
         state.apps.associateBy { it.pkg }
     }
     val hasExtraWidgets = state.widgets.eq || state.widgets.bt || state.widgets.remote
+    val rssTickerFocusRequester = remember { FocusRequester() }
     val firstWidgetFocusRequester = remember { FocusRequester() }
     val shelfFirstFocusRequesters = remember(visibleChannelShelves.map { it.key }) {
         visibleChannelShelves.associate { it.key to FocusRequester() }
     }
     val favFirstFocusRequester = remember { FocusRequester() }
-    val firstBelowHeroFocus = when {
+    val firstBelowTickerFocus = when {
         hasExtraWidgets -> firstWidgetFocusRequester
         visibleChannelShelves.isNotEmpty() -> shelfFirstFocusRequesters[visibleChannelShelves.first().key]
         else -> favFirstFocusRequester
     }
+    val firstBelowHeroFocus = if (state.rssEnabled) rssTickerFocusRequester else firstBelowTickerFocus
 
     LaunchedEffect(state.currentPage, state.subScreen, state.activeModal) {
         if (state.currentPage == 0 && state.subScreen == HomeSubScreen.NONE && state.activeModal == HomeModal.NONE) {
@@ -350,35 +355,88 @@ fun HomeAliceScreen(
             }
         }
 
-        // 2. RSS News Ticker Row (reserved strip under clock & weather for RSS feed sources)
-        item(key = "home_news_ticker_placeholder") {
-            TvCardContainer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                cornerRadius = 14.dp,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+        // 2. RSS News Ticker Row (controlled by RSS plugin toggle & Web UI sources)
+        if (state.rssEnabled) {
+            item(key = "home_news_ticker") {
+                val tickerLine = remember(state.rssItems, state.rssShowSource) {
+                    HomeRssPolicy.buildTickerLine(state.rssItems, state.rssShowSource)
+                }
+                val tickerVelocity = remember(state.rssTickerSpeed) {
+                    HomeRssPolicy.marqueeVelocityDp(state.rssTickerSpeed).dp
+                }
+                TvCardContainer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp)
+                        .focusRequester(rssTickerFocusRequester)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (ev.key) {
+                                Key.DirectionLeft -> {
+                                    onSwitchPage(1)
+                                    true
+                                }
+                                Key.DirectionRight -> {
+                                    onSwitchPage(2)
+                                    true
+                                }
+                                Key.DirectionDown -> {
+                                    runCatching { firstBelowTickerFocus?.requestFocus() }.getOrNull() == true
+                                }
+                                else -> false
+                            }
+                        },
+                    onClick = onOpenRssReader,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.015f,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.RssFeed,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    TvPill(text = "RSS", selected = true)
-                    Text(
-                        text = "Лента новостей — здесь будет бегущая строка из выбранных источников",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RssFeed,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        TvPill(text = "RSS", selected = true)
+                        if (tickerLine.isNotEmpty()) {
+                            Text(
+                                text = tickerLine,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        repeatDelayMillis = 0,
+                                        initialDelayMillis = 1200,
+                                        velocity = tickerVelocity
+                                    )
+                            )
+                        } else {
+                            val fallbackText = when {
+                                state.rssRefreshing || state.rssLoading -> "Загрузка новостей из RSS-источников..."
+                                !state.daemonOnline -> "Ожидание службы новостей..."
+                                else -> "Нет новостей · нажмите OK для просмотра или настройте источники в веб-пульте"
+                            }
+                            Text(
+                                text = fallbackText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (state.rssItems.isNotEmpty()) {
+                            TvPill(text = "${state.rssItems.size}", selected = false)
+                        }
+                    }
                 }
             }
         }

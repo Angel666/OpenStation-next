@@ -41,7 +41,10 @@ import com.openstation.launcher.music.YandexMusicPlayer
 import com.openstation.launcher.music.YmPlayerSnapshot
 import com.openstation.launcher.music.YmTrack
 import com.openstation.launcher.station.FavoriteAppsPolicy
+import com.openstation.launcher.station.HomeRssItem
+import com.openstation.launcher.station.HomeRssPolicy
 import com.openstation.launcher.station.OtaUiGuard
+import com.openstation.launcher.station.RssFeedSnapshot
 import com.openstation.launcher.station.ScreensaverIdlePolicy
 import com.openstation.launcher.station.ScreensaverScenes
 import com.openstation.launcher.station.StationAppsPolicy
@@ -83,6 +86,8 @@ import com.openstation.launcher.ui.home.HomeWidgetsConfig
 import com.openstation.launcher.ui.home.KeyboardImeModal
 import com.openstation.launcher.ui.home.OtaUpdateModal
 import com.openstation.launcher.ui.home.PluginDetailsModal
+import com.openstation.launcher.ui.home.RssArticleModal
+import com.openstation.launcher.ui.home.RssReaderModal
 import com.openstation.launcher.ui.home.SettingsScreen
 import com.openstation.launcher.ui.home.SettingsTab
 import com.openstation.launcher.ui.home.StationSettingsModal
@@ -104,6 +109,7 @@ import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -169,6 +175,14 @@ class MainActivity : ComponentActivity() {
                 act.runStartupOrbShow()
             }
         }
+
+        fun refreshRssFromService() {
+            val act = activeInstance?.get() ?: return
+            act.runOnUiThread {
+                if (act.isDestroyed || act.isFinishing) return@runOnUiThread
+                act.refreshRssAsync()
+            }
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -214,6 +228,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var cachedAppsJson = ""
     @Volatile private var cachedLocalIp = "127.0.0.1"
     @Volatile private var lastIpDetectMs = 0L
+    @Volatile private var lastRssPollMs = 0L
     @Volatile private var bootRevealStarted = false
     private var setupCompletedState: Boolean? = null
     private var wizardAutoOpenedThisRun = false
@@ -362,6 +377,7 @@ class MainActivity : ComponentActivity() {
         refreshYmPlaylistsAsync()
         syncOrbStateToUi()
         refreshPluginsAsync()
+        refreshRssAsync()
         startBootRevealFlow()
 
         setContent {
@@ -595,6 +611,10 @@ class MainActivity : ComponentActivity() {
                                         onEqAdjustingChanged = { eqWidgetAdjusting = it },
                                         onToggleBt = { toggleBtFromWidget() },
                                         onOpenWeather = { openWeatherOrHint() },
+                                        onOpenRssReader = {
+                                            refreshRssAsync()
+                                            uiState = uiState.copy(activeModal = HomeModal.RSS_READER)
+                                        },
                                         onFindRemote = { findRemoteFromWidget() }
                                     )
                                 }
@@ -835,9 +855,50 @@ class MainActivity : ComponentActivity() {
                             if (plugin != null) {
                                 PluginDetailsModal(
                                     plugin = plugin,
+                                    localIp = state.localIp,
                                     onTogglePlugin = { togglePlugin(it) },
                                     onRunAction = { p, aid, lbl -> runPluginAction(p, aid, lbl) },
                                     onClose = { uiState = uiState.copy(activeModal = HomeModal.NONE) }
+                                )
+                            }
+                        }
+                        HomeModal.RSS_READER -> RssReaderModal(
+                            items = state.rssItems,
+                            refreshing = state.rssRefreshing || state.rssLoading,
+                            localIp = state.localIp,
+                            enabledSourcesCount = state.rssEnabledSourcesCount,
+                            totalSourcesCount = state.rssTotalSourcesCount,
+                            onSelectItem = { openRssArticle(it) },
+                            onRefresh = { refreshRssNowFromModal() },
+                            onOpenPluginSettings = {
+                                refreshPluginsAsync()
+                                uiState = uiState.copy(
+                                    activeModal = HomeModal.NONE,
+                                    subScreen = HomeSubScreen.SETTINGS,
+                                    settingsTab = SettingsTab.PLUGINS
+                                )
+                            },
+                            onClose = { uiState = uiState.copy(activeModal = HomeModal.NONE) }
+                        )
+                        HomeModal.RSS_ARTICLE -> {
+                            val item = state.selectedRssItem
+                            if (item != null) {
+                                RssArticleModal(
+                                    item = item,
+                                    articleText = state.rssArticleText,
+                                    loading = state.rssArticleLoading,
+                                    error = state.rssArticleError,
+                                    onBackToList = {
+                                        uiState = uiState.copy(
+                                            activeModal = HomeModal.RSS_READER,
+                                            selectedRssItem = null,
+                                            rssArticleLoading = false,
+                                            rssArticleText = "",
+                                            rssArticleError = ""
+                                        )
+                                    },
+                                    onRetry = { openRssArticle(item) },
+                                    onClose = { closeAllModals() }
                                 )
                             }
                         }
@@ -945,6 +1006,7 @@ class MainActivity : ComponentActivity() {
         refreshYmPlaylistsAsync()
         syncOrbStateToUi()
         syncRemoteStatusToUi()
+        refreshRssAsync()
 
         handler.removeCallbacks(clockRunnable)
         handler.removeCallbacks(pollRunnable)
@@ -1055,6 +1117,15 @@ class MainActivity : ComponentActivity() {
             HomeModal.HIDDEN_APPS -> {
                 uiState = uiState.copy(activeModal = hiddenAppsOriginModal)
             }
+            HomeModal.RSS_ARTICLE -> {
+                uiState = uiState.copy(
+                    activeModal = HomeModal.RSS_READER,
+                    selectedRssItem = null,
+                    rssArticleLoading = false,
+                    rssArticleText = "",
+                    rssArticleError = ""
+                )
+            }
             HomeModal.ASSISTANT_PERSONA,
             HomeModal.BLIND_CONTROLS,
             HomeModal.KEYBOARD_IME -> {
@@ -1088,7 +1159,11 @@ class MainActivity : ComponentActivity() {
         infoOpenedFromContextMenu = false
         uiState = uiState.copy(
             reorderingPkg = null,
-            activeModal = HomeModal.NONE
+            activeModal = HomeModal.NONE,
+            selectedRssItem = null,
+            rssArticleLoading = false,
+            rssArticleText = "",
+            rssArticleError = ""
         )
     }
 
@@ -1389,8 +1464,14 @@ class MainActivity : ComponentActivity() {
                     val setupDone = cfg?.optBoolean("setupCompleted", false) ?: false
                     val wasOffline = !daemonOnline
                     daemonOnline = true
-                    if (wasOffline && cachedAppsJson.isNotEmpty()) {
-                        httpPostJson("http://127.0.0.1:8080/api/apps/cache", cachedAppsJson)
+                    if (wasOffline) {
+                        if (cachedAppsJson.isNotEmpty()) {
+                            httpPostJson("http://127.0.0.1:8080/api/apps/cache", cachedAppsJson)
+                        }
+                        refreshPluginsAsync()
+                        refreshRssAsync()
+                    } else if ((fetchedNowMs - lastRssPollMs) >= 60_000L) {
+                        refreshRssAsync()
                     }
 
                     val daemonMusic = root.optJSONObject("music")
@@ -2603,10 +2684,130 @@ class MainActivity : ComponentActivity() {
     }
 
     // -----------------------------------------------------------------------------------------
-    // PLUGINS API
+    // PLUGINS & RSS API
     // -----------------------------------------------------------------------------------------
+    private fun applyRssSnapshot(snap: RssFeedSnapshot?) {
+        if (snap == null) return
+        uiState = uiState.copy(
+            rssEnabled = snap.enabled,
+            rssLoading = false,
+            rssRefreshing = snap.refreshing,
+            rssItems = snap.items,
+            rssShowSource = snap.showSource,
+            rssTickerSpeed = snap.tickerSpeed,
+            rssUpdatedAt = snap.updatedAt,
+            rssEnabledSourcesCount = snap.enabledSourcesCount,
+            rssTotalSourcesCount = snap.totalSourcesCount
+        )
+    }
+
+    private fun refreshRssAsync() {
+        lastRssPollMs = SystemClock.elapsedRealtime()
+        thread(name = "RssFetch", isDaemon = true) {
+            var snap: RssFeedSnapshot? = null
+            var disabled = false
+            try {
+                val conn = (URL("http://127.0.0.1:8080/api/plugins/rss/feed").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1500
+                    readTimeout = 4000
+                }
+                val code = conn.responseCode
+                if (code == 200) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    snap = HomeRssPolicy.parseFeedJson(body)
+                } else if (code == 409) {
+                    disabled = true
+                }
+                conn.disconnect()
+            } catch (_: Throwable) {}
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (disabled) {
+                    uiState = uiState.copy(rssEnabled = false, rssLoading = false, rssRefreshing = false)
+                } else if (snap != null) {
+                    applyRssSnapshot(snap)
+                } else {
+                    uiState = uiState.copy(rssLoading = false)
+                }
+            }
+        }
+    }
+
+    private fun refreshRssNowFromModal() {
+        uiState = uiState.copy(rssRefreshing = true)
+        thread(name = "RssRefreshNow", isDaemon = true) {
+            val res = postPluginApi(
+                "/api/plugins/action",
+                JSONObject().put("id", "rss").put("actionId", "refresh")
+            )
+            val snap = res?.let { HomeRssPolicy.parseFeedObject(it, fallbackEnabled = true) }
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (snap != null) {
+                    applyRssSnapshot(snap)
+                } else {
+                    uiState = uiState.copy(rssRefreshing = false)
+                }
+                val msg = res?.optString("message").takeUnless { it.isNullOrBlank() }
+                    ?: res?.optString("error").takeUnless { it.isNullOrBlank() }
+                    ?: if (res?.optBoolean("ok", false) == true) "Лента обновлена" else "Не удалось обновить RSS"
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openRssArticle(item: HomeRssItem) {
+        val canFetch = item.link.isNotBlank()
+        uiState = uiState.copy(
+            activeModal = HomeModal.RSS_ARTICLE,
+            selectedRssItem = item,
+            rssArticleLoading = canFetch,
+            rssArticleText = item.summary,
+            rssArticleError = ""
+        )
+        if (!canFetch) return
+        thread(name = "RssArticleFetch", isDaemon = true) {
+            var fetchedText = ""
+            var errMsg = ""
+            try {
+                val encoded = URLEncoder.encode(item.link, "UTF-8")
+                val conn = (URL("http://127.0.0.1:8080/api/plugins/rss/article?url=$encoded")
+                    .openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2000
+                    readTimeout = 9000
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                val parsed = HomeRssPolicy.parseArticleJson(body)
+                if (parsed != null && parsed.ok && parsed.text.isNotBlank()) {
+                    fetchedText = parsed.text
+                } else {
+                    errMsg = parsed?.error?.ifBlank { "HTTP $code" } ?: "HTTP $code"
+                }
+            } catch (t: Throwable) {
+                errMsg = t.message ?: "Нет связи со службой"
+            }
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                val cur = uiState.selectedRssItem ?: return@post
+                if (uiState.activeModal != HomeModal.RSS_ARTICLE || cur.link != item.link || cur.title != item.title) {
+                    return@post
+                }
+                val best = HomeRssPolicy.pickBestArticleText(item.summary, fetchedText)
+                uiState = uiState.copy(
+                    rssArticleLoading = false,
+                    rssArticleText = best,
+                    rssArticleError = if (best.isBlank()) errMsg else ""
+                )
+            }
+        }
+    }
+
     private fun refreshPluginsAsync() {
         thread(name = "PluginsFetch", isDaemon = true) {
+            var rssSnap: RssFeedSnapshot? = null
             val items = try {
                 val conn = (URL("http://127.0.0.1:8080/api/plugins").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 1500
@@ -2614,6 +2815,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 conn.disconnect()
+                rssSnap = HomeRssPolicy.parseFromPluginsListJson(body)
                 val arr = JSONObject(body).optJSONArray("plugins") ?: JSONArray()
                 (0 until arr.length()).mapNotNull { i ->
                     val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -2641,6 +2843,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     uiState.copy(plugins = items, pluginsLoading = false, pluginsOffline = false)
                 }
+                applyRssSnapshot(rssSnap)
             }
         }
     }
@@ -2666,7 +2869,8 @@ class MainActivity : ComponentActivity() {
 
     private fun togglePlugin(p: HomePluginItem) {
         thread(name = "PluginToggle", isDaemon = true) {
-            val res = postPluginApi("/api/plugins/toggle", JSONObject().put("id", p.id).put("enabled", !p.enabled))
+            val nextEnabled = !p.enabled
+            val res = postPluginApi("/api/plugins/toggle", JSONObject().put("id", p.id).put("enabled", nextEnabled))
             handler.post {
                 if (res == null || !res.optBoolean("ok", false)) {
                     Toast.makeText(
@@ -2675,9 +2879,13 @@ class MainActivity : ComponentActivity() {
                         Toast.LENGTH_SHORT
                     ).show()
                 } else {
+                    if (p.id == "rss") {
+                        uiState = uiState.copy(rssEnabled = nextEnabled, rssLoading = nextEnabled && uiState.rssItems.isEmpty())
+                        if (nextEnabled) refreshRssAsync()
+                    }
                     Toast.makeText(
                         this,
-                        "«${p.name}» ${if (!p.enabled) "включён" else "выключен"}",
+                        "«${p.name}» ${if (nextEnabled) "включён" else "выключен"}",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -2696,6 +2904,7 @@ class MainActivity : ComponentActivity() {
                     ?: if (ok) "Готово" else "Нет связи с openstationd"
                 Toast.makeText(this, "$label: $msg", Toast.LENGTH_LONG).show()
                 refreshPluginsAsync()
+                if (p.id == "rss") refreshRssAsync()
             }
         }
     }

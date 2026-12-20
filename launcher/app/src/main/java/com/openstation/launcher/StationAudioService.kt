@@ -1050,6 +1050,12 @@ class StationAudioService : Service() {
                         pauseMediaForSleep()
                     }
                 }
+                "plugin_event" -> {
+                    val ev = obj.optString("event", "")
+                    if (ev == "rss_updated") {
+                        MainActivity.refreshRssFromService()
+                    }
+                }
             }
         } catch (t: Throwable) {
             Log.w(TAG, "Bad UDP command: ${t.message}")

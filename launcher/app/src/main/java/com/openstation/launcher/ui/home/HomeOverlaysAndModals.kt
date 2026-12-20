@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,18 +49,23 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
@@ -86,6 +93,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import com.openstation.launcher.BuildConfig
+import com.openstation.launcher.station.HomeRssItem
 import com.openstation.launcher.station.OtaUiGuard
 import com.openstation.launcher.station.ScreensaverIdlePolicy
 import com.openstation.launcher.station.ScreensaverScenes
@@ -1291,6 +1299,7 @@ fun KeyboardImeModal(
 @Composable
 fun PluginDetailsModal(
     plugin: HomePluginItem,
+    localIp: String = "127.0.0.1",
     onTogglePlugin: (HomePluginItem) -> Unit,
     onRunAction: (HomePluginItem, String, String) -> Unit,
     onClose: () -> Unit
@@ -1314,7 +1323,13 @@ fun PluginDetailsModal(
                 color = palette.textSecondary
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Полная настройка источников и параметров — в веб-пульте (http://$localIp:8080), раздел «Плагины».",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.accent
+        )
+        Spacer(Modifier.height(14.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             TvSettingActionRow(
@@ -1327,22 +1342,29 @@ fun PluginDetailsModal(
                 modifier = Modifier.focusRequester(firstFocus)
             )
             if (plugin.actions.isNotEmpty()) {
-                Text(
-                    text = "ДЕЙСТВИЯ",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.accent,
-                    modifier = Modifier.padding(top = 6.dp)
-                )
-                plugin.actions.forEach { (aid, label) ->
-                    TvSettingActionRow(
-                        title = label,
-                        trailingText = "Выполнить",
-                        onClick = {
-                            onClose()
-                            onRunAction(plugin, aid, label)
-                        }
+                val visibleActions = if (plugin.id == "rss") {
+                    plugin.actions.filter { it.first == "refresh" || it.first == "reset_sources" }
+                } else {
+                    plugin.actions
+                }
+                if (visibleActions.isNotEmpty()) {
+                    Text(
+                        text = "ДЕЙСТВИЯ",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
+                    visibleActions.forEach { (aid, label) ->
+                        TvSettingActionRow(
+                            title = label,
+                            trailingText = "Выполнить",
+                            onClick = {
+                                onClose()
+                                onRunAction(plugin, aid, label)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1350,6 +1372,354 @@ fun PluginDetailsModal(
         Spacer(Modifier.height(16.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TvActionButton(text = "Закрыть", onClick = onClose, tone = TvButtonTone.Secondary)
+        }
+    }
+}
+
+@Composable
+fun RssReaderModal(
+    items: List<HomeRssItem>,
+    refreshing: Boolean,
+    localIp: String,
+    enabledSourcesCount: Int,
+    totalSourcesCount: Int,
+    onSelectItem: (HomeRssItem) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenPluginSettings: () -> Unit,
+    onClose: () -> Unit
+) {
+    val palette = LocalOpenStationPalette.current
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+
+    TvDialogOverlay(onDismiss = onClose, maxWidth = 860.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RssFeed,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "RSS Новости",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary
+                    )
+                    Text(
+                        text = if (totalSourcesCount > 0) {
+                            "Источников: $enabledSourcesCount из $totalSourcesCount · OK — открыть новость полностью"
+                        } else {
+                            "OK — открыть новость полностью · настройка источников в веб-пульте ($localIp:8080)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvActionButton(
+                    text = if (refreshing) "Обновление..." else "Обновить",
+                    onClick = onRefresh,
+                    enabled = !refreshing,
+                    modifier = Modifier.focusRequester(firstFocus),
+                    tone = TvButtonTone.Primary,
+                    leading = { Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp)) }
+                )
+                TvActionButton(
+                    text = "Плагины",
+                    onClick = onOpenPluginSettings,
+                    tone = TvButtonTone.Secondary,
+                    leading = { Icon(Icons.Rounded.Tune, null, modifier = Modifier.size(16.dp)) }
+                )
+                TvActionButton(text = "Закрыть", onClick = onClose, tone = TvButtonTone.Ghost)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        if (items.isEmpty()) {
+            TvCardContainer(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 14.dp,
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Text(
+                    text = if (refreshing) {
+                        "Загрузка заголовков из подключённых RSS-источников..."
+                    } else {
+                        "Новостей пока нет. Нажмите «Обновить» или добавьте RSS-источники в веб-пульте ($localIp:8080 → Плагины)."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 410.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(items, key = { "${it.sourceId}_${it.title}_${it.pubTs}" }) { item ->
+                    val previewSummary = remember(item.summary) {
+                        item.summary.replace(Regex("\\s+"), " ").trim()
+                    }
+                    TvCardContainer(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onSelectItem(item) },
+                        cornerRadius = 14.dp,
+                        focusedScale = 1.015f,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TvPill(
+                                text = item.sourceName.ifBlank { item.sourceId.ifBlank { "RSS" } },
+                                selected = true
+                            )
+                            if (item.pubDate.isNotBlank()) {
+                                Text(
+                                    text = item.pubDate,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textMuted
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                        if (previewSummary.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = previewSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RssArticleModal(
+    item: HomeRssItem,
+    articleText: String,
+    loading: Boolean,
+    error: String,
+    onBackToList: () -> Unit,
+    onRetry: () -> Unit,
+    onClose: () -> Unit
+) {
+    val palette = LocalOpenStationPalette.current
+    val backFocus = remember { FocusRequester() }
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(item.link, item.title) {
+        scrollState.scrollTo(0)
+        runCatching { backFocus.requestFocus() }
+    }
+
+    val paragraphs = remember(articleText) {
+        articleText
+            .split(Regex("\\n{2,}"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+
+    TvDialogOverlay(onDismiss = onBackToList, maxWidth = 900.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                TvPill(
+                    text = item.sourceName.ifBlank { item.sourceId.ifBlank { "RSS" } },
+                    selected = true
+                )
+                if (item.pubDate.isNotBlank()) {
+                    Text(
+                        text = item.pubDate,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.textSecondary
+                    )
+                }
+                if (loading) {
+                    TvPill(text = "Загрузка текста...", selected = false)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvActionButton(
+                    text = "← К списку",
+                    onClick = onBackToList,
+                    tone = TvButtonTone.Primary,
+                    modifier = Modifier.focusRequester(backFocus)
+                )
+                if (!loading && item.link.isNotBlank()) {
+                    TvActionButton(
+                        text = "Обновить",
+                        onClick = onRetry,
+                        tone = TvButtonTone.Secondary,
+                        leading = { Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp)) }
+                    )
+                }
+                TvActionButton(
+                    text = "Закрыть",
+                    onClick = onClose,
+                    tone = TvButtonTone.Ghost
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+            color = palette.textPrimary,
+            lineHeight = 30.sp
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        TvCardContainer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 160.dp, max = 360.dp)
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (ev.key) {
+                        Key.DirectionDown -> {
+                            scope.launch { scrollState.animateScrollBy(140f) }
+                            true
+                        }
+                        Key.DirectionUp -> {
+                            if (scrollState.value > 0) {
+                                scope.launch { scrollState.animateScrollBy(-140f) }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.PageDown -> {
+                            scope.launch { scrollState.animateScrollBy(280f) }
+                            true
+                        }
+                        Key.PageUp -> {
+                            scope.launch { scrollState.animateScrollBy(-280f) }
+                            true
+                        }
+                        else -> false
+                    }
+                },
+            onClick = { scope.launch { scrollState.animateScrollBy(140f) } },
+            cornerRadius = 14.dp,
+            focusedScale = 1.0f,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when {
+                    paragraphs.isNotEmpty() -> {
+                        paragraphs.forEach { para ->
+                            Text(
+                                text = para,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = palette.textPrimary,
+                                lineHeight = 25.sp
+                            )
+                        }
+                    }
+                    loading -> {
+                        Text(
+                            text = "Загружаем полный текст новости с сайта источника...",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textSecondary
+                        )
+                    }
+                    error.isNotBlank() -> {
+                        Text(
+                            text = "Не удалось загрузить полный текст: $error",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.warning
+                        )
+                    }
+                    else -> {
+                        Text(
+                            text = "Источник не передал текст статьи в ленте и на странице.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "↓↑ — прокрутить текст   ·   Назад — к списку новостей",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textMuted
+            )
+            if (item.link.isNotBlank()) {
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = item.link,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
         }
     }
 }

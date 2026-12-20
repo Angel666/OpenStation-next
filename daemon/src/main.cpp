@@ -38,6 +38,7 @@
 #include "plugins/dsp_plugin.hpp"
 #include "plugins/alerts_plugin.hpp"
 #include "plugins/live_personas_plugin.hpp"
+#include "plugins/rss_plugin.hpp"
 #include "plugins/volume_curve_plugin.hpp"
 #include "system/startup_volume_policy.hpp"
 #include "system/alarm_schedule.hpp"
@@ -4826,11 +4827,13 @@ int main(int argc, char** argv) {
     }
     plugins.register_native_plugin(volume_curve_plugin);
 
-    // Host API v3 built-in plugins: live personas + 24/7 alerts.
+    // Host API v3 built-in plugins: live personas + 24/7 alerts + RSS news ticker.
     auto live_personas_plugin = std::make_shared<openstation::LivePersonasPlugin>();
     plugins.register_native_plugin(live_personas_plugin);
     auto alerts_plugin = std::make_shared<openstation::AlertsPlugin>();
     plugins.register_native_plugin(alerts_plugin);
+    auto rss_plugin = std::make_shared<openstation::RssPlugin>();
+    plugins.register_native_plugin(rss_plugin);
 
     PluginCallbacks pcb;
     pcb.execute_builtin_tool = [&](const std::string& tname, const json::Value& targs) -> json::Value {

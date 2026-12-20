@@ -40,8 +40,10 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Speaker
@@ -1011,6 +1013,14 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 pair.forEach { plugin ->
+                                    val pluginIcon = when (plugin.id) {
+                                        "rss" -> Icons.Rounded.RssFeed
+                                        "dsp" -> Icons.Rounded.GraphicEq
+                                        "alerts" -> Icons.Rounded.NotificationsActive
+                                        "live-personas" -> Icons.Rounded.AutoAwesome
+                                        "volume-curve" -> Icons.Rounded.Equalizer
+                                        else -> Icons.Rounded.Bolt
+                                    }
                                     TvCardContainer(
                                         modifier = Modifier.weight(1f),
                                         onClick = { onTogglePlugin(plugin) },
@@ -1035,7 +1045,7 @@ fun SettingsScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.Bolt,
+                                                    imageVector = pluginIcon,
                                                     contentDescription = null,
                                                     tint = if (plugin.enabled) palette.success else palette.accent,
                                                     modifier = Modifier.size(19.dp)
@@ -1053,6 +1063,11 @@ fun SettingsScreen(
                                                 )
                                                 val sub = when {
                                                     plugin.lastError.isNotBlank() -> "Ошибка: ${plugin.lastError}"
+                                                    plugin.id == "rss" && !plugin.enabled -> "Отключён · источники в ${state.localIp}:8080"
+                                                    plugin.id == "rss" && state.rssItems.isNotEmpty() ->
+                                                        "${state.rssItems.size} заголовков · ${state.localIp}:8080"
+                                                    plugin.id == "rss" && state.rssRefreshing -> "Обновляется лента..."
+                                                    plugin.id == "rss" -> "Источники: ${state.localIp}:8080"
                                                     plugin.category.isNotBlank() -> plugin.category
                                                     else -> "Плагин"
                                                 }

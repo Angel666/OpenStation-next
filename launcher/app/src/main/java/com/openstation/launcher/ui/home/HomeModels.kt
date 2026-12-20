@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
 import com.openstation.launcher.BuildConfig
 import com.openstation.launcher.music.YmPlayerSnapshot
+import com.openstation.launcher.station.HomeRssItem
 import com.openstation.launcher.station.ScreensaverIdlePolicy
 import com.openstation.launcher.station.ScreensaverScenes
 import com.openstation.launcher.station.StationAppsPolicy
@@ -79,6 +80,8 @@ enum class HomeModal {
     APP_INFO,
     HIDDEN_APPS,
     PLUGIN_DETAILS,
+    RSS_READER,
+    RSS_ARTICLE,
     OTA_UPDATE
 }
 
@@ -175,6 +178,15 @@ data class HomeUiState(
     val plugins: List<HomePluginItem> = emptyList(),
     val pluginsLoading: Boolean = true,
     val pluginsOffline: Boolean = false,
+    val rssEnabled: Boolean = true,
+    val rssLoading: Boolean = false,
+    val rssRefreshing: Boolean = false,
+    val rssItems: List<HomeRssItem> = emptyList(),
+    val rssShowSource: Boolean = true,
+    val rssTickerSpeed: String = "normal",
+    val rssUpdatedAt: Long = 0L,
+    val rssEnabledSourcesCount: Int = 0,
+    val rssTotalSourcesCount: Int = 0,
     val otaJson: JSONObject? = null,
     val timersCount: Int = 0,
     val alarmsEnabledCount: Int = 0,
@@ -182,6 +194,10 @@ data class HomeUiState(
     val activeModal: HomeModal = HomeModal.NONE,
     val selectedApp: HomeAppEntry? = null,
     val selectedPlugin: HomePluginItem? = null,
+    val selectedRssItem: HomeRssItem? = null,
+    val rssArticleLoading: Boolean = false,
+    val rssArticleText: String = "",
+    val rssArticleError: String = "",
     val imeStatus: HomeImeStatus = HomeImeStatus()
 )
 

@@ -74,6 +74,7 @@ if(ANDROID)
         src/plugins/volume_curve_plugin.cpp
         src/plugins/live_personas_plugin.cpp
         src/plugins/alerts_plugin.cpp
+        src/plugins/rss_plugin.cpp
         src/web/http_ws_server.cpp
         "${WEB_ASSETS_HDR}"
     )
@@ -188,6 +189,7 @@ if(OPENSTATION_BUILD_TESTS)
         playback_gap_policy_test
         quick_media_commands_test
         remote_keys_test
+        rss_logic_test
         rtw_sdio_heal_test
         safe_mode_keys_test
         screen_animation_policy_test

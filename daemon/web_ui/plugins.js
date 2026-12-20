@@ -1070,6 +1070,210 @@
     return card;
   }
 
+  function buildRssCard(pl) {
+    const rt = pl.runtime || {};
+    const s = rt.settings || pl.settings || {};
+    const sources = Array.isArray(s.sources) ? s.sources : [];
+    const items = Array.isArray(rt.items) ? rt.items : [];
+    const statuses = Array.isArray(rt.sourcesStatus) ? rt.sourcesStatus : [];
+    const statusById = new Map(statuses.map((st) => [st.id, st]));
+    const enabledSources = sources.filter((x) => x.enabled !== false).length;
+    const updatedTs = Number(rt.updatedAt || 0);
+    const updatedText = updatedTs > 0
+      ? new Date(updatedTs * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      : "ещё не обновлялось";
+
+    const card = document.createElement("div");
+    card.className = "pl-card rss-card" + (pl.enabled ? " enabled" : "");
+    card.dataset.pluginId = pl.id;
+
+    const sourcesHtml = sources.length
+      ? sources.map((src) => {
+          const st = statusById.get(src.id);
+          let stBadge = `<span class="pl-tag">ожидание</span>`;
+          if (src.enabled === false) {
+            stBadge = `<span class="pl-tag">выкл</span>`;
+          } else if (st) {
+            stBadge = st.ok
+              ? `<span class="pl-tag ok">${esc(st.itemCount ?? 0)} нов.</span>`
+              : `<span class="pl-tag err" title="${esc(st.error || "ошибка")}">${esc(st.error || "ошибка")}</span>`;
+          }
+          return `
+            <div class="rss-source-row" data-source-id="${esc(src.id)}">
+              <label class="rss-source-main">
+                <input type="checkbox" class="js-rss-src-toggle" ${src.enabled !== false ? "checked" : ""} />
+                <div class="rss-source-meta">
+                  <div class="rss-source-name">${esc(src.name || src.id)} ${src.builtin ? `<span class="pl-tag">стандарт</span>` : `<span class="pl-tag tool">свой</span>`}</div>
+                  <div class="rss-source-url">${esc(src.url || "")}</div>
+                </div>
+              </label>
+              <div class="rss-source-right">
+                ${stBadge}
+                <button type="button" class="btn btn-xs danger js-rss-src-del" title="Удалить источник">✕</button>
+              </div>
+            </div>`;
+        }).join("")
+      : `<div class="hint">Источников пока нет — добавьте URL ниже или сбросьте к стандартным.</div>`;
+
+    const previewHtml = items.length
+      ? items.slice(0, 12).map((it) => `
+          <div class="rss-preview-item">
+            <span class="pl-tag tool">${esc(it.sourceName || it.sourceId || "RSS")}</span>
+            ${it.pubDate ? `<span class="rss-preview-date">${esc(it.pubDate)}</span>` : ""}
+            ${it.link
+              ? `<a class="rss-preview-title" href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>`
+              : `<span class="rss-preview-title">${esc(it.title)}</span>`}
+          </div>`).join("")
+      : `<div class="hint">${pl.enabled ? "Лента пока пуста. Нажмите «Обновить ленту сейчас»." : "Включите плагин переключателем справа, чтобы загружать новости."}</div>`;
+
+    card.innerHTML = `
+      <div class="pl-card-head">
+        <div class="pl-card-id">
+          <div class="pl-ico"><img class="pl-ico-img" src="/sprites/rss.svg" alt="" aria-hidden="true" /></div>
+          <div>
+            <div class="pl-name">${esc(pl.name || "RSS Новости")}</div>
+            <div class="pl-meta">v${esc(pl.version || "1.0.0")} · бегущая строка на ТВ · RSS 2.0 &amp; Atom</div>
+          </div>
+        </div>
+        <label class="pl-switch" title="Показывать строку новостей на главном экране ТВ">
+          <input type="checkbox" class="js-rss-toggle" ${pl.enabled ? "checked" : ""} />
+          <span class="pl-slider"></span>
+        </label>
+      </div>
+      <div class="rss-status-bar">
+        <span>Источников вкл: <strong>${enabledSources}</strong> из ${sources.length}</span>
+        <span>Заголовков: <strong>${items.length}</strong></span>
+        <span>Обновлено: <strong>${rt.refreshing ? "обновляется…" : esc(updatedText)}</strong></span>
+      </div>
+      <div class="rss-grid">
+        <div class="alerts-subcard rss-subcard">
+          <div class="rss-subhead">
+            <h3>Источники RSS</h3>
+            <button type="button" class="btn btn-xs js-rss-reset">↺ Сбросить к стандартным</button>
+          </div>
+          <div class="rss-sources">${sourcesHtml}</div>
+          <div class="rss-add-form">
+            <input type="text" class="js-rss-add-name" placeholder="Название (напр. РБК)" maxlength="64" />
+            <input type="url" class="js-rss-add-url" placeholder="https://.../rss.xml" maxlength="512" />
+            <button type="button" class="btn btn-sm btn-accent js-rss-add-btn">+ Добавить</button>
+          </div>
+        </div>
+        <div class="alerts-subcard rss-subcard">
+          <h3>Настройки бегущей строки на ТВ</h3>
+          <div class="form-row"><label>Интервал обновления, мин (5–240)</label>
+            <input type="number" data-rss-key="refreshMin" min="5" max="240" step="1" value="${esc(s.refreshMin ?? 15)}" /></div>
+          <div class="form-row"><label>Максимум заголовков в ленте (5–60)</label>
+            <input type="number" data-rss-key="maxTotalItems" min="5" max="60" step="1" value="${esc(s.maxTotalItems ?? 24)}" /></div>
+          <div class="form-row"><label>Новостей с одного источника (1–25)</label>
+            <input type="number" data-rss-key="maxItemsPerSource" min="1" max="25" step="1" value="${esc(s.maxItemsPerSource ?? 8)}" /></div>
+          <div class="form-row"><label>Скорость бегущей строки</label>
+            <select data-rss-key="tickerSpeed">
+              <option value="slow" ${s.tickerSpeed === "slow" ? "selected" : ""}>Медленная</option>
+              <option value="normal" ${(s.tickerSpeed || "normal") === "normal" ? "selected" : ""}>Обычная</option>
+              <option value="fast" ${s.tickerSpeed === "fast" ? "selected" : ""}>Быстрая</option>
+            </select>
+          </div>
+          <label class="alerts-toggle"><input type="checkbox" data-rss-key="showSource" ${s.showSource !== false ? "checked" : ""} /><span>Показывать источник в строке</span></label>
+          <div class="btn-row rss-actions">
+            <button type="button" class="btn btn-sm btn-accent js-rss-save">Сохранить настройки</button>
+            <button type="button" class="btn btn-sm js-rss-refresh">Обновить ленту сейчас</button>
+          </div>
+        </div>
+      </div>
+      <div class="alerts-subcard rss-preview-card">
+        <h3>Свежие заголовки (предпросмотр строки на ТВ)</h3>
+        <div class="rss-preview-list">${previewHtml}</div>
+      </div>`;
+
+    card.querySelector(".js-rss-toggle")?.addEventListener("change", async (e) => {
+      const next = Boolean(e.target.checked);
+      try {
+        await reqJson("/api/plugins/toggle", "POST", { id: "rss", enabled: next });
+        toast(next ? "RSS Новости включены" : "RSS Новости выключены");
+        await refresh();
+      } catch (err) {
+        e.target.checked = !next;
+        toast(err.message, true);
+      }
+    });
+
+    card.querySelectorAll(".rss-source-row").forEach((row) => {
+      const sid = row.dataset.sourceId;
+      row.querySelector(".js-rss-src-toggle")?.addEventListener("change", async (e) => {
+        const next = Boolean(e.target.checked);
+        try {
+          await reqJson("/api/plugins/action", "POST", { id: "rss", actionId: "toggle_source", args: { id: sid, enabled: next } });
+          toast(next ? "Источник включён" : "Источник выключен");
+          await refresh();
+        } catch (err) {
+          e.target.checked = !next;
+          toast(err.message, true);
+        }
+      });
+      row.querySelector(".js-rss-src-del")?.addEventListener("click", async () => {
+        try {
+          await reqJson("/api/plugins/action", "POST", { id: "rss", actionId: "remove_source", args: { id: sid } });
+          toast("Источник удалён");
+          await refresh();
+        } catch (err) { toast(err.message, true); }
+      });
+    });
+
+    const addBtn = card.querySelector(".js-rss-add-btn");
+    const addName = card.querySelector(".js-rss-add-name");
+    const addUrl = card.querySelector(".js-rss-add-url");
+    addBtn?.addEventListener("click", async () => {
+      const url = (addUrl?.value || "").trim();
+      const name = (addName?.value || "").trim();
+      if (!url) { toast("Введите URL RSS-ленты", true); return; }
+      addBtn.disabled = true;
+      try {
+        const res = await reqJson("/api/plugins/action", "POST", {
+          id: "rss", actionId: "add_source", args: { name, url }
+        });
+        toast(res.message || "Источник добавлен");
+        await refresh();
+      } catch (err) { toast(err.message, true); }
+      finally { addBtn.disabled = false; }
+    });
+
+    card.querySelector(".js-rss-reset")?.addEventListener("click", async () => {
+      try {
+        const res = await reqJson("/api/plugins/action", "POST", { id: "rss", actionId: "reset_sources", args: {} });
+        toast(res.message || "Источники сброшены");
+        await refresh();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    card.querySelector(".js-rss-save")?.addEventListener("click", async () => {
+      const out = {};
+      card.querySelectorAll("[data-rss-key]").forEach((el) => {
+        const k = el.dataset.rssKey;
+        if (el.type === "checkbox") out[k] = el.checked;
+        else if (el.type === "number") out[k] = Number(el.value || 0);
+        else out[k] = el.value;
+      });
+      try {
+        await reqJson("/api/plugins/settings", "POST", { id: "rss", settings: out });
+        toast("Настройки RSS сохранены");
+        await refresh();
+      } catch (err) { toast(err.message, true); }
+    });
+
+    const refBtn = card.querySelector(".js-rss-refresh");
+    refBtn?.addEventListener("click", async () => {
+      refBtn.disabled = true;
+      try {
+        const res = await reqJson("/api/plugins/action", "POST", { id: "rss", actionId: "refresh", args: {} });
+        toast(res.message || "Лента обновлена");
+        await refresh();
+      } catch (err) { toast(err.message, true); }
+      finally { refBtn.disabled = false; }
+    });
+
+    return card;
+  }
+
   function updateAlertsBanner(plist) {
     const pl = (plist || []).find((p) => p.id === "alerts");
     const alarm = pl && pl.runtime ? pl.runtime.alarm : null;
@@ -1135,6 +1339,8 @@
           customGrid.appendChild(buildPersonaCard(p));
         } else if (p.uiMode === "alerts" || p.id === "alerts") {
           customGrid.appendChild(buildAlertsCard(p));
+        } else if (p.uiMode === "rss" || p.id === "rss") {
+          customGrid.appendChild(buildRssCard(p));
         } else {
           customGrid.appendChild(buildGenericPluginCard(p));
         }
