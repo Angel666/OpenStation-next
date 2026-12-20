@@ -102,10 +102,10 @@
 9. **Автоматическое приглушение фонового аудио/видео на 80% во время ответа ассистента (`main.cpp`, `StationAudioService.kt`):**
    - **Демон (`daemon/src/main.cpp`):** снято условие `duck && !helper_ok`, которое ранее при запущенном `FocusHelper` блокировало отправку UDP-сообщения `music_duck` на порт 8086 лаунчера. Теперь событие `{"cmd":"music_duck","duck":duck}` безусловно передаётся в `StationAudioService` при активности фокусных состояний (`Listening`, `Thinking`, `Speaking`).
    - **Лаунчер (`StationAudioService.kt`):**
-     - Внутренние плееры (`YandexMusicPlayer`, `RadioPlayer`) продолжают приглушаться через `setDuck(duck)` до 16% громкости.
-     - Добавлен метод `setSystemMediaDucking(duck: Boolean)`, который при `duck = true` запоминает текущую системную громкость `STREAM_MUSIC` и временно снижает её на **80%** (до 20% от текущего значения), охватывая любые сторонние медиаприложения (SmartTube, YouTube, VK Video, онлайн-кинотеатры, браузеры).
-     - При `duck = false` системная громкость `STREAM_MUSIC` автоматически возвращается к исходному значению.
-     - **Изоляция речи ассистента (`audio_engine.cpp`):** для аудиопотока AAudio вывода ассистента выставлены атрибуты `builder_setUsage(b, AAUDIO_USAGE_ASSISTANT)` (11) и `builder_setContentType(b, AAUDIO_CONTENT_TYPE_SPEECH)` (1). Это разделяет речевой поток ассистента от мультимедийной группы `STREAM_MUSIC`, гарантируя, что приглушение фонового звука медиа **не снижает громкость ответа ассистента**.
+   - **Приглушение через AudioFocus (`requestAssistantFocusDucking`):** прямая смена системного ползунка `audioManager.setStreamVolume(STREAM_MUSIC)` отменена, так как на прошивках Станции Макс мастер-ползунок `STREAM_MUSIC` масштабирует мастер-выход AudioFlinger физического динамика и делает тише любые звуки (включая ассистента).
+   - **Транзиентный фокус `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`:** при `duck = true` лаунчер запрашивает фокус `USAGE_ASSISTANT`. Внешние медиаприложения (Spotify, SmartTube, VK Video, кинотеатры, ExoPlayer) получают событие `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` и сами приглушают свой внутренний звук до 20%, не затрагивая системную громкость Станции.
+   - **Внутренние плееры (`YandexMusicPlayer`, `RadioPlayer`):** продолжают приглушать внутреннее усиление ExoPlayer (`player.volume = 0.16f`) на 84%.
+   - **Голос ассистента (`audio_engine.cpp`):** речевой поток AAudio в C++ демоне с атрибутами `AAUDIO_USAGE_ASSISTANT` и `AAUDIO_CONTENT_TYPE_SPEECH` звучит на 100% громкости с максимальной разборчивостью.
      - Проверено и протестировано на живом устройстве `192.168.1.134:5555`.
 
 ---

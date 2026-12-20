@@ -128,10 +128,7 @@ class StationAudioService : Service() {
     private var lastRemoteVolCmdMs = 0L
     @Volatile
     private var initialMusicPushed = false
-    @Volatile
-    private var originalMusicVolume: Int = -1
-    @Volatile
-    private var isSystemDucked: Boolean = false
+    private var assistantFocusRequest: AudioFocusRequest? = null
     private lateinit var audioManager: AudioManager
     private val panel by lazy { PanelBridge(this) }
     private val localSpeech by lazy { LocalSpeech(this) }
@@ -232,30 +229,34 @@ class StationAudioService : Service() {
     }
 
     @Synchronized
-    private fun setSystemMediaDucking(duck: Boolean) {
-        if (duck == isSystemDucked) return
+    private fun requestAssistantFocusDucking(duck: Boolean) {
         try {
-            val maxV = max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
-            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (duck) {
-                if (cur > 0) {
-                    originalMusicVolume = cur
-                    val targetDucked = (cur * 0.2f).toInt().coerceIn(1, cur)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetDucked, 0)
-                    isSystemDucked = true
-                    Log.i(TAG, "Ducked system STREAM_MUSIC from $cur to $targetDucked (max $maxV)")
+                if (assistantFocusRequest == null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setAudioAttributes(attrs)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener {}
+                        .build()
+                    val res = audioManager.requestAudioFocus(req)
+                    if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        assistantFocusRequest = req
+                        Log.i(TAG, "Requested AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK for assistant")
+                    }
                 }
             } else {
-                if (isSystemDucked && originalMusicVolume >= 0) {
-                    val restoreVol = originalMusicVolume.coerceIn(0, maxV)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restoreVol, 0)
-                    Log.i(TAG, "Restored system STREAM_MUSIC from ducked back to $restoreVol")
+                assistantFocusRequest?.let { req ->
+                    audioManager.abandonAudioFocusRequest(req)
+                    assistantFocusRequest = null
+                    Log.i(TAG, "Abandoned assistant audio focus ducking")
                 }
-                isSystemDucked = false
-                originalMusicVolume = -1
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to apply system media ducking ($duck): ${e.message}")
+            Log.e(TAG, "Failed to update assistant focus ducking ($duck): ${e.message}")
         }
     }
 
@@ -1049,7 +1050,7 @@ class StationAudioService : Service() {
                     val duck = obj.optBoolean("duck", false)
                     musicPlayer.setDuck(duck)
                     radioPlayer.setDuck(duck)
-                    setSystemMediaDucking(duck)
+                    requestAssistantFocusDucking(duck)
                 }
                 "music_action" -> {
                     val act = obj.optString("action", "")
