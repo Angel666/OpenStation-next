@@ -55,6 +55,7 @@ public:
     void set_playback_reference_sink(WsAudioCallback cb) { playback_reference_cb_ = std::move(cb); }
     void set_spectrum_needed_cb(SpectrumNeededCallback cb);
     void push_external_spectrum(const std::array<float, 24>& bands);
+    void set_playback_volume_pct(int pct) { playback_volume_pct_.store(std::clamp(pct, 0, 100)); }
 
     void play_pcm(const int16_t* samples, size_t frame_count, int sample_rate, int channels,
                   bool clocked = false, bool wake_chime = false);
@@ -178,6 +179,7 @@ private:
     int cap_warmup_frames_ = 48;
     std::atomic<float> last_agc_gain_{1.0f};
     std::atomic<float> last_noise_floor_{55.0f};
+    std::atomic<int> playback_volume_pct_{10};
     bool mic_spec_zero_sent_ = false;
 
     double resamp_phase_ = 0.0;

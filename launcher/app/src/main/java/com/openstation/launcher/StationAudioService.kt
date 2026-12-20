@@ -128,6 +128,8 @@ class StationAudioService : Service() {
     private var lastRemoteVolCmdMs = 0L
     @Volatile
     private var initialMusicPushed = false
+    @Volatile
+    private var pausedExternalMediaForDuck = false
     private lateinit var audioManager: AudioManager
     private val panel by lazy { PanelBridge(this) }
     private val localSpeech by lazy { LocalSpeech(this) }
@@ -228,6 +230,33 @@ class StationAudioService : Service() {
     }
 
 
+
+    private fun handleMusicDuck(duck: Boolean) {
+        musicPlayer.setDuck(duck)
+        radioPlayer.setDuck(duck)
+        try {
+            if (duck) {
+                val isInternalPlaying = musicPlayer.getSnapshot().playing || radioPlayer.getSnapshot().playing
+                if (!isInternalPlaying && audioManager.isMusicActive) {
+                    val now = SystemClock.uptimeMillis()
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
+                    pausedExternalMediaForDuck = true
+                    Log.i(TAG, "Ducked external media via KEYCODE_MEDIA_PAUSE")
+                }
+            } else {
+                if (pausedExternalMediaForDuck) {
+                    pausedExternalMediaForDuck = false
+                    val now = SystemClock.uptimeMillis()
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
+                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
+                    Log.i(TAG, "Restored external media via KEYCODE_MEDIA_PLAY")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error handling external media ducking ($duck): ${e.message}")
+        }
+    }
 
     private fun applyStreamVolumeUniform(targetIdx: Int, maxV: Int, flags: Int, unmuteIfPositive: Boolean = true) {
         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, flags)
@@ -1017,8 +1046,7 @@ class StationAudioService : Service() {
                 }
                 "music_duck" -> {
                     val duck = obj.optBoolean("duck", false)
-                    musicPlayer.setDuck(duck)
-                    radioPlayer.setDuck(duck)
+                    handleMusicDuck(duck)
                 }
                 "music_action" -> {
                     val act = obj.optString("action", "")
