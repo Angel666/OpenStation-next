@@ -128,7 +128,6 @@ class StationAudioService : Service() {
     private var lastRemoteVolCmdMs = 0L
     @Volatile
     private var initialMusicPushed = false
-    private var assistantFocusRequest: AudioFocusRequest? = null
     private lateinit var audioManager: AudioManager
     private val panel by lazy { PanelBridge(this) }
     private val localSpeech by lazy { LocalSpeech(this) }
@@ -228,37 +227,7 @@ class StationAudioService : Service() {
         } catch (_: Throwable) {}
     }
 
-    @Synchronized
-    private fun requestAssistantFocusDucking(duck: Boolean) {
-        try {
-            if (duck) {
-                if (assistantFocusRequest == null) {
-                    val attrs = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(attrs)
-                        .setWillPauseWhenDucked(false)
-                        .setOnAudioFocusChangeListener {}
-                        .build()
-                    val res = audioManager.requestAudioFocus(req)
-                    if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                        assistantFocusRequest = req
-                        Log.i(TAG, "Requested AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK for assistant")
-                    }
-                }
-            } else {
-                assistantFocusRequest?.let { req ->
-                    audioManager.abandonAudioFocusRequest(req)
-                    assistantFocusRequest = null
-                    Log.i(TAG, "Abandoned assistant audio focus ducking")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to update assistant focus ducking ($duck): ${e.message}")
-        }
-    }
+
 
     private fun applyStreamVolumeUniform(targetIdx: Int, maxV: Int, flags: Int, unmuteIfPositive: Boolean = true) {
         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, flags)
@@ -1050,7 +1019,6 @@ class StationAudioService : Service() {
                     val duck = obj.optBoolean("duck", false)
                     musicPlayer.setDuck(duck)
                     radioPlayer.setDuck(duck)
-                    requestAssistantFocusDucking(duck)
                 }
                 "music_action" -> {
                     val act = obj.optString("action", "")

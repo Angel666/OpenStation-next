@@ -2283,8 +2283,6 @@ void AudioEngine::playback_loop() {
         g_aa.builder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
         g_aa.builder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
         g_aa.builder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
-        if (g_aa.builder_setUsage) g_aa.builder_setUsage(b, 11);          // AAUDIO_USAGE_ASSISTANT
-        if (g_aa.builder_setContentType) g_aa.builder_setContentType(b, 1); // AAUDIO_CONTENT_TYPE_SPEECH
 
         AAudioStream* out_s = nullptr;
         aaudio_result_t r = g_aa.builder_openStream(b, &out_s);

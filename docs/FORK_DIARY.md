@@ -99,14 +99,11 @@
      - `SpectralNs16k`: 256-точечный Root-Hann WOLA STFT шумодав Винера (`g_min = 0.08^depth`, симметричное отслеживание шумовой PSD, задержка 256 сэмплов) + `VoiceClarityShelf` (~1.7 кГц) + дальний AGC с мягким лимитером.
    - **Конфигурация, телеметрия и Web UI:** в `AudioConfig` добавлены `dspBeamMode`, `dspHpfHz`, `dspNsLevel`, `dspAecStrength`, `dspAgcEnable`, `dspAgcTarget`, `dspVoiceClarity`; в `/api/status` экспортируется `audio.engine.dsp` (ERLE, SNR, TDOA lag, NS gain, refRms, activeMics); в Web UI добавлена секция `Инженерный DSP 16ch` с живыми индикаторами `M0..M6 + LB`, ползунками без разрыва захвата и прослушиванием 5с WAV (`/api/audio/wav?sec=5`).
    - **Проверки:** добавлен `alsa_dsp_test` (пройдены все 5 ARM64 тестов на `192.168.1.134:5555`, а также 16/16 Web UI тестов `web_controls_test.js` и живая работа `alsa_16ch_48k` на станции с `openwakeword` + `zipformer-ru`).
-9. **Автоматическое приглушение фонового аудио/видео на 80% во время ответа ассистента (`main.cpp`, `StationAudioService.kt`):**
-   - **Демон (`daemon/src/main.cpp`):** снято условие `duck && !helper_ok`, которое ранее при запущенном `FocusHelper` блокировало отправку UDP-сообщения `music_duck` на порт 8086 лаунчера. Теперь событие `{"cmd":"music_duck","duck":duck}` безусловно передаётся в `StationAudioService` при активности фокусных состояний (`Listening`, `Thinking`, `Speaking`).
-   - **Лаунчер (`StationAudioService.kt`):**
-   - **Приглушение через AudioFocus (`requestAssistantFocusDucking`):** прямая смена системного ползунка `audioManager.setStreamVolume(STREAM_MUSIC)` отменена, так как на прошивках Станции Макс мастер-ползунок `STREAM_MUSIC` масштабирует мастер-выход AudioFlinger физического динамика и делает тише любые звуки (включая ассистента).
-   - **Транзиентный фокус `AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK`:** при `duck = true` лаунчер запрашивает фокус `USAGE_ASSISTANT`. Внешние медиаприложения (Spotify, SmartTube, VK Video, кинотеатры, ExoPlayer) получают событие `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` и сами приглушают свой внутренний звук до 20%, не затрагивая системную громкость Станции.
-   - **Внутренние плееры (`YandexMusicPlayer`, `RadioPlayer`):** продолжают приглушать внутреннее усиление ExoPlayer (`player.volume = 0.16f`) на 84%.
-   - **Голос ассистента (`audio_engine.cpp`):** речевой поток AAudio в C++ демоне с атрибутами `AAUDIO_USAGE_ASSISTANT` и `AAUDIO_CONTENT_TYPE_SPEECH` звучит на 100% громкости с максимальной разборчивостью.
-     - Проверено и протестировано на живом устройстве `192.168.1.134:5555`.
+9. **Автоматическое приглушение фонового аудио во время ответа ассистента (`main.cpp`, `StationAudioService.kt`, `audio_engine.cpp`):**
+   - **Демон (`daemon/src/main.cpp`):** снято условие `duck && !helper_ok`, которое ранее при запущенном `FocusHelper` блокировало отправку UDP-сообщения `music_duck` на порт 8086 лаунчера.
+   - **Внутренние плееры (`YandexMusicPlayer`, `RadioPlayer`):** приглушаются напрямую через программное усиление ExoPlayer (`player.volume = 0.16f`) на 84% без изменения системных ползунков громкости Станции.
+   - **Сохранение полной громкости речи ассистента (`audio_engine.cpp`):** из потока AAudio удалены метки `USAGE_ASSISTANT`, которые на прошивке Станции Макс заставляли системный AudioPolicyManager автоматически давить сигнал самого ассистента на -14 дБ. Речевой PCM выводится на чистом 0 дБ уровне.
+   - **Проверки:** проверено и протестировано на живом устройстве `192.168.1.134:5555`.
 10. **Устранение ложных срабатываний активационного слова «Алиса» (`open_wake_word_policy.hpp`):**
     - В `OwwTriggerGate` полностью заблокированы одиночные 1-кадровые (80 мс) акустические всплески (`score >= spike_thr`), вызывавшие самопроизвольные срабатывания от фоновой бытовой речи.
     - Введено требование непрерывного звучания ключевого слова не менее **3 кадров подряд (240 мс)** в покое и **4 кадров (320 мс)** при активном фоне/ТВ.
