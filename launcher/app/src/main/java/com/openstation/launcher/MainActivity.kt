@@ -76,7 +76,6 @@ import com.openstation.launcher.ui.home.HomePageOrder
 import com.openstation.launcher.ui.home.HomePlaylistItem
 import com.openstation.launcher.ui.home.HomePluginItem
 import com.openstation.launcher.ui.home.HomeRadioStationItem
-import com.openstation.launcher.ui.home.HomeStationScreen
 import com.openstation.launcher.ui.home.HomeSubScreen
 import com.openstation.launcher.ui.home.HomeTopBar
 import com.openstation.launcher.ui.home.HomeUiState
@@ -84,9 +83,13 @@ import com.openstation.launcher.ui.home.HomeWidgetsConfig
 import com.openstation.launcher.ui.home.KeyboardImeModal
 import com.openstation.launcher.ui.home.OtaUpdateModal
 import com.openstation.launcher.ui.home.PluginDetailsModal
+import com.openstation.launcher.ui.home.SettingsScreen
+import com.openstation.launcher.ui.home.SettingsTab
 import com.openstation.launcher.ui.home.StationSettingsModal
 import com.openstation.launcher.ui.home.WebRemoteQrModal
-import com.openstation.launcher.ui.home.homeVisualizerLabel
+import com.openstation.launcher.ui.home.homeLiveCommandReplyLabel
+import com.openstation.launcher.ui.home.homeLocalReplyVoiceLabel
+import com.openstation.launcher.ui.home.homeRoutingLabel
 import com.openstation.launcher.ui.overlay.AliceOrbFrames
 import com.openstation.launcher.ui.overlay.LiveOrbState
 import com.openstation.launcher.ui.overlay.MiscRepairDialogHelper
@@ -372,13 +375,20 @@ class MainActivity : ComponentActivity() {
                             state = state,
                             onSelectPage = { switchToPage(it) },
                             onOpenWeather = { openWeatherOrHint() },
-                            onOpenAssistantSettings = {
-                                uiState = uiState.copy(
-                                    currentPage = 2,
-                                    subScreen = HomeSubScreen.ASSISTANT_SETTINGS,
-                                    activeModal = HomeModal.NONE,
-                                    reorderingPkg = null
-                                )
+                            onOpenAssistantTab = { switchToPage(2) },
+                            onToggleSettings = {
+                                if (uiState.subScreen == HomeSubScreen.SETTINGS) {
+                                    uiState = uiState.copy(subScreen = HomeSubScreen.NONE)
+                                } else {
+                                    refreshTvShelvesAsync()
+                                    refreshPluginsAsync()
+                                    updateNetworkHeader(force = true)
+                                    uiState = uiState.copy(
+                                        subScreen = HomeSubScreen.SETTINGS,
+                                        activeModal = HomeModal.NONE,
+                                        reorderingPkg = null
+                                    )
+                                }
                             }
                         )
 
@@ -389,6 +399,65 @@ class MainActivity : ComponentActivity() {
                                 label = "HomePages"
                             ) { (page, subScreen) ->
                                 when {
+                                    subScreen == HomeSubScreen.SETTINGS -> SettingsScreen(
+                                        state = state,
+                                        onSelectTab = { tab -> uiState = uiState.copy(settingsTab = tab) },
+                                        onBack = { uiState = uiState.copy(subScreen = HomeSubScreen.NONE) },
+                                        onOpenOtaDialog = { openOtaModal() },
+                                        onOpenWebRemoteQr = {
+                                            uiState = uiState.copy(activeModal = HomeModal.WEB_REMOTE_QR)
+                                        },
+                                        onOpenTimers = { openTimersModal() },
+                                        onOpenWizard = { openSetupWizard(manual = true) },
+                                        onOpenMiscRepair = { miscRepairHelper.showManual() },
+                                        onOpenAndroidSettings = { launchPackageName("com.android.tv.settings") },
+                                        onCycleSaverMinutes = { cycleScreensaverMinutes() },
+                                        onCycleSaverScene = { cycleScreensaverScene() },
+                                        onOpenScreensaverNow = { openScreensaver() },
+                                        onSelectTheme = { themeId ->
+                                            applyWallpaperTheme(themeId, persist = true)
+                                            val title = LiquidGlassKit.THEMES.firstOrNull { it.id == themeId }?.title ?: themeId
+                                            Toast.makeText(this@MainActivity, "Обои: $title", Toast.LENGTH_SHORT).show()
+                                        },
+                                        onToggleWidget = { toggleWidgetPref(it) },
+                                        onToggleTvChannel = { key, enabled -> toggleTvChannelShelf(key, enabled) },
+                                        onRefreshTvChannels = { refreshTvProvidersNow() },
+                                        onOpenAllApps = {
+                                            uiState = uiState.copy(
+                                                currentPage = 0,
+                                                subScreen = HomeSubScreen.ALL_APPS,
+                                                reorderingPkg = null
+                                            )
+                                        },
+                                        onOpenHiddenApps = {
+                                            hiddenAppsOriginModal = HomeModal.NONE
+                                            uiState = uiState.copy(activeModal = HomeModal.HIDDEN_APPS)
+                                        },
+                                        onOpenMarket = { launchMarket() },
+                                        onCycleRoute = { cycleOutputRoute() },
+                                        onCycleEq = { cycleEqPreset() },
+                                        onStepEqChannel = { ch, dir -> stepEqChannel(ch, dir) },
+                                        onEqAdjustingChanged = { eqWidgetAdjusting = it },
+                                        onToggleMute = { toggleMute() },
+                                        onCycleRing = { cycleRingMode() },
+                                        onCycleVisualizer = { cycleVisualizerStyle() },
+                                        onToggleBt = { toggleBtFromWidget() },
+                                        onToggleCec = { toggleCec() },
+                                        onFindRemote = { findRemoteFromWidget() },
+                                        onOpenRemoteSetup = {
+                                            startActivity(Intent(this@MainActivity, RemoteSetupActivity::class.java))
+                                        },
+                                        onOpenKeyboard = { openKeyboardImeModal() },
+                                        onCycleRemoteBinding = { field, next -> updateRemoteBinding(field, next) },
+                                        onRefreshPlugins = { refreshPluginsAsync() },
+                                        onTogglePlugin = { togglePlugin(it) },
+                                        onOpenPluginDetails = { plugin ->
+                                            uiState = uiState.copy(
+                                                selectedPlugin = plugin,
+                                                activeModal = HomeModal.PLUGIN_DETAILS
+                                            )
+                                        }
+                                    )
                                     page == 1 && subScreen == HomeSubScreen.FULL_AUDIO_PLAYER -> FullAudioPlayerScreen(
                                         state = state,
                                         onMusicAction = { sendMusicAction(it) },
@@ -435,69 +504,24 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onSwitchToHome = { switchToPage(0) }
                                     )
-                                    page == 2 && subScreen == HomeSubScreen.ASSISTANT_SETTINGS -> AssistantSettingsScreen(
+                                    page == 2 -> AssistantSettingsScreen(
                                         state = state,
+                                        firstFocusRequester = stationFirstFocusRequester,
                                         animateOrb = animateOrb,
                                         onTriggerAlice = { triggerAlice() },
+                                        onToggleEnabled = { toggleAssistantEnabled() },
                                         onToggleMic = { toggleMute() },
                                         onToggleEchoGuard = { toggleEchoGuard() },
                                         onToggleFreeBargeIn = { toggleFreeBargeIn() },
+                                        onToggleQuickCommands = { toggleQuickCommands() },
+                                        onToggleChime = { toggleAssistantChime() },
+                                        onSetRouting = { applyAssistantRouting(it) },
+                                        onSetLocalReplyVoice = { applyLocalReplyVoice(it) },
+                                        onSetLiveCommandReply = { applyLiveCommandReply(it) },
                                         onSetName = { applyAssistantName(it) },
                                         onSetWakePhrase = { applyWakePhrase(it) },
                                         onSetVoice = { applyAssistantVoice(it) },
                                         onSetPrompt = { applyAssistantPrompt(it) },
-                                        onOpenBlindControls = {
-                                            uiState = uiState.copy(activeModal = HomeModal.BLIND_CONTROLS)
-                                        },
-                                        onBackToStation = {
-                                            uiState = uiState.copy(subScreen = HomeSubScreen.NONE)
-                                        }
-                                    )
-                                    page == 2 -> HomeStationScreen(
-                                        state = state,
-                                        firstFocusRequester = stationFirstFocusRequester,
-                                        animateOrb = animateOrb,
-                                        onOpenAssistantSettings = {
-                                            uiState = uiState.copy(subScreen = HomeSubScreen.ASSISTANT_SETTINGS)
-                                        },
-                                        onOpenOtaDialog = { openOtaModal() },
-                                        onOpenWebRemoteQr = {
-                                            uiState = uiState.copy(activeModal = HomeModal.WEB_REMOTE_QR)
-                                        },
-                                        onOpenScreensaver = { openScreensaver() },
-                                        onOpenCustomization = {
-                                            uiState = uiState.copy(activeModal = HomeModal.HOME_CUSTOMIZATION)
-                                            refreshTvShelvesAsync()
-                                        },
-                                        onCycleRoute = { cycleOutputRoute() },
-                                        onCycleEq = { cycleEqPreset() },
-                                        onStepEqChannel = { ch, dir -> stepEqChannel(ch, dir) },
-                                        onEqAdjustingChanged = { eqWidgetAdjusting = it },
-                                        onToggleMute = { toggleMute() },
-                                        onCycleRing = { cycleRingMode() },
-                                        onCycleVisualizer = { cycleVisualizerStyle() },
-                                        onOpenTimers = { openTimersModal() },
-                                        onOpenBlindControls = {
-                                            uiState = uiState.copy(activeModal = HomeModal.BLIND_CONTROLS)
-                                        },
-                                        onOpenRemoteSetup = {
-                                            startActivity(Intent(this@MainActivity, RemoteSetupActivity::class.java))
-                                        },
-                                        onOpenKeyboard = { openKeyboardImeModal() },
-                                        onToggleCec = { toggleCec() },
-                                        onOpenWizard = { openSetupWizard(manual = true) },
-                                        onOpenMiscRepair = { miscRepairHelper.showManual() },
-                                        onOpenAndroidSettings = { launchPackageName("com.android.tv.settings") },
-                                        onToggleBt = { toggleBtFromWidget() },
-                                        onOpenWeather = { openWeatherOrHint() },
-                                        onFindRemote = { findRemoteFromWidget() },
-                                        onTogglePlugin = { togglePlugin(it) },
-                                        onOpenPluginDetails = { plugin ->
-                                            uiState = uiState.copy(
-                                                selectedPlugin = plugin,
-                                                activeModal = HomeModal.PLUGIN_DETAILS
-                                            )
-                                        },
                                         onSwitchToHome = { switchToPage(0) }
                                     )
                                     page == 0 && subScreen == HomeSubScreen.ALL_APPS -> AllAppsScreen(
@@ -513,11 +537,12 @@ class MainActivity : ComponentActivity() {
                                         onMoveReorderingApp = { moveReorderingApp(it) },
                                         onFinishReorder = { finishReorderMode() },
                                         onOpenCustomization = {
+                                            refreshTvShelvesAsync()
                                             uiState = uiState.copy(
                                                 reorderingPkg = null,
-                                                activeModal = HomeModal.HOME_CUSTOMIZATION
+                                                subScreen = HomeSubScreen.SETTINGS,
+                                                settingsTab = SettingsTab.APPEARANCE
                                             )
-                                            refreshTvShelvesAsync()
                                         },
                                         onOpenHiddenApps = {
                                             hiddenAppsOriginModal = HomeModal.NONE
@@ -545,19 +570,15 @@ class MainActivity : ComponentActivity() {
                                                 reorderingPkg = null
                                             )
                                         },
-                                        onOpenCustomization = {
-                                            uiState = uiState.copy(activeModal = HomeModal.HOME_CUSTOMIZATION)
+                                        onOpenChannelSettings = {
                                             refreshTvShelvesAsync()
-                                        },
-                                        onOpenScreensaver = { openScreensaver() },
-                                        onOpenTimers = { openTimersModal() },
-                                        onOpenAssistantSettings = {
                                             uiState = uiState.copy(
-                                                currentPage = 2,
-                                                subScreen = HomeSubScreen.ASSISTANT_SETTINGS,
-                                                activeModal = HomeModal.NONE
+                                                subScreen = HomeSubScreen.SETTINGS,
+                                                settingsTab = SettingsTab.APPEARANCE
                                             )
                                         },
+                                        onOpenTimers = { openTimersModal() },
+                                        onOpenAssistantTab = { switchToPage(2) },
                                         onLaunchApp = { launchApp(it) },
                                         onOpenAppContextMenu = { app ->
                                             appInfoOriginModal = HomeModal.NONE
@@ -581,23 +602,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Persistent Bottom Assistant Dock when assistant is active (except on Assistant Settings)
+                    // Persistent Bottom Assistant Dock when assistant is active (except on Assistant page)
                     if (state.assistantState != "idle" &&
                         state.activeModal == HomeModal.NONE &&
-                        !(state.currentPage == 2 && state.subScreen == HomeSubScreen.ASSISTANT_SETTINGS)
+                        !(state.currentPage == 2 && state.subScreen == HomeSubScreen.NONE)
                     ) {
                         Box(modifier = Modifier.align(Alignment.BottomCenter)) {
                             HomeAssistantDock(
                                 state = state,
                                 onTriggerAlice = { triggerAlice() },
-                                onGoHomeOrb = {
-                                    uiState = uiState.copy(
-                                        currentPage = 2,
-                                        subScreen = HomeSubScreen.ASSISTANT_SETTINGS,
-                                        activeModal = HomeModal.NONE,
-                                        reorderingPkg = null
-                                    )
-                                }
+                                onGoHomeOrb = { switchToPage(2) }
                             )
                         }
                     }
@@ -617,11 +631,13 @@ class MainActivity : ComponentActivity() {
                             onMoveReorderingApp = { moveReorderingApp(it) },
                             onFinishReorder = { finishReorderMode() },
                             onOpenCustomization = {
+                                refreshTvShelvesAsync()
                                 uiState = uiState.copy(
                                     reorderingPkg = null,
-                                    activeModal = HomeModal.HOME_CUSTOMIZATION
+                                    activeModal = HomeModal.NONE,
+                                    subScreen = HomeSubScreen.SETTINGS,
+                                    settingsTab = SettingsTab.APPEARANCE
                                 )
-                                refreshTvShelvesAsync()
                             },
                             onOpenHiddenApps = {
                                 hiddenAppsOriginModal = HomeModal.APPS_DRAWER
@@ -684,7 +700,7 @@ class MainActivity : ComponentActivity() {
                             onOpenPersona = {
                                 uiState = uiState.copy(
                                     currentPage = 2,
-                                    subScreen = HomeSubScreen.ASSISTANT_SETTINGS,
+                                    subScreen = HomeSubScreen.NONE,
                                     activeModal = HomeModal.NONE
                                 )
                             },
@@ -983,6 +999,7 @@ class MainActivity : ComponentActivity() {
             !screensaverOpen &&
             !weatherOverlayData.visible &&
             uiState.activeModal == HomeModal.NONE &&
+            uiState.subScreen == HomeSubScreen.NONE &&
             uiState.reorderingPkg == null
         ) {
             when (event.keyCode) {
@@ -1237,7 +1254,7 @@ class MainActivity : ComponentActivity() {
             widgets = HomeWidgetsConfig(
                 eq = prefs.getBoolean("widget_eq", false),
                 bt = prefs.getBoolean("widget_bt", false),
-                weather = prefs.getBoolean("widget_weather", false),
+                weather = false,
                 remote = prefs.getBoolean("widget_remote", false)
             )
         )
@@ -1342,6 +1359,16 @@ class MainActivity : ComponentActivity() {
                     }
                     val echoGuard = astCfg?.optBoolean("echoGuard", true) ?: true
                     val freeBargeIn = astCfg?.optBoolean("freeBargeIn", false) ?: false
+                    val assistantRouting = (astCfg?.optString("routing", uiState.assistantRouting) ?: uiState.assistantRouting)
+                        .trim().ifEmpty { "offline" }
+                    val localReplyVoice = (astCfg?.optString("localReplyVoice", uiState.assistantLocalReplyVoice) ?: uiState.assistantLocalReplyVoice)
+                        .trim().ifEmpty { "screen" }
+                    val liveCommandReply = (astCfg?.optString("liveCommandReply", uiState.assistantLiveCommandReply) ?: uiState.assistantLiveCommandReply)
+                        .trim().ifEmpty { "voice" }
+                    val quickCommands = astCfg?.optBoolean("quickCommands", uiState.assistantQuickCommands) ?: uiState.assistantQuickCommands
+                    val chimeEnabled = astCfg?.optBoolean("chimeEnabled", uiState.assistantChimeEnabled) ?: uiState.assistantChimeEnabled
+                    val geminiKeySet = (astCfg?.optBoolean("geminiApiKeySet", false) == true) ||
+                        !astCfg?.optString("geminiApiKey", "").isNullOrBlank()
 
                     val inpCfg = cfg?.optJSONObject("input")
                     val rShort = inpCfg?.optString("remoteShort", "assistant")?.ifBlank { "assistant" } ?: uiState.remoteShort
@@ -1454,6 +1481,12 @@ class MainActivity : ComponentActivity() {
                             assistantWakeAvailablePhrases = availSet,
                             assistantVoice = pVoice,
                             assistantPrompt = pPrompt,
+                            assistantRouting = assistantRouting,
+                            assistantLocalReplyVoice = localReplyVoice,
+                            assistantLiveCommandReply = liveCommandReply,
+                            assistantQuickCommands = quickCommands,
+                            assistantChimeEnabled = chimeEnabled,
+                            geminiApiKeySet = geminiKeySet,
                             echoGuard = echoGuard,
                             freeBargeIn = freeBargeIn,
                             remoteShort = rShort,
@@ -2419,6 +2452,47 @@ class MainActivity : ComponentActivity() {
         val next = !uiState.freeBargeIn
         uiState = uiState.copy(freeBargeIn = next)
         postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("freeBargeIn", next)).toString())
+    }
+
+    private fun toggleAssistantEnabled() {
+        val next = !uiState.assistantEnabled
+        uiState = uiState.copy(assistantEnabled = next)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("enabled", next)).toString())
+        Toast.makeText(
+            this,
+            if (next) "Голосовой ассистент включён" else "Голосовой ассистент выключен",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun toggleQuickCommands() {
+        val next = !uiState.assistantQuickCommands
+        uiState = uiState.copy(assistantQuickCommands = next)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("quickCommands", next)).toString())
+    }
+
+    private fun toggleAssistantChime() {
+        val next = !uiState.assistantChimeEnabled
+        uiState = uiState.copy(assistantChimeEnabled = next)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("chimeEnabled", next)).toString())
+    }
+
+    private fun applyAssistantRouting(routing: String) {
+        uiState = uiState.copy(assistantRouting = routing)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("routing", routing)).toString())
+        Toast.makeText(this, "Режим: ${homeRoutingLabel(routing)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applyLocalReplyVoice(mode: String) {
+        uiState = uiState.copy(assistantLocalReplyVoice = mode)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("localReplyVoice", mode)).toString())
+        Toast.makeText(this, "Локальный ответ: ${homeLocalReplyVoiceLabel(mode)}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun applyLiveCommandReply(mode: String) {
+        uiState = uiState.copy(assistantLiveCommandReply = mode)
+        postAsync("http://127.0.0.1:8080/api/config", JSONObject().put("assistant", JSONObject().put("liveCommandReply", mode)).toString())
+        Toast.makeText(this, "Ответ на команду: ${homeLiveCommandReplyLabel(mode)}", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateRemoteBinding(field: String, nextValue: String) {

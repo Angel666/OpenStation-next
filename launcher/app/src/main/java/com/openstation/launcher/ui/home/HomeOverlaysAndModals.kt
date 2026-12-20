@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -115,14 +117,13 @@ fun HomeTopBar(
     state: HomeUiState,
     onSelectPage: (Int) -> Unit,
     onOpenWeather: () -> Unit,
-    onOpenAssistantSettings: () -> Unit
+    onOpenAssistantTab: () -> Unit,
+    onToggleSettings: () -> Unit
 ) {
     val palette = LocalOpenStationPalette.current
-    val pageNames = remember { mapOf(1 to "Музыка", 0 to "Главная", 2 to "Станция") }
-    val orderedPages = remember {
-        (0..2).map { pos -> (0..2).first { HomePageOrder.position(it) == pos } }
-    }
+    val orderedPages = remember { HomePageOrder.orderedPages() }
     val onMainHomeHero = (state.currentPage == 0 && state.subScreen == HomeSubScreen.NONE)
+    val inSettings = (state.subScreen == HomeSubScreen.SETTINGS)
 
     Row(
         modifier = Modifier
@@ -142,7 +143,7 @@ fun HomeTopBar(
                 TvPill(
                     text = readyTxt,
                     selected = (state.assistantState != "idle"),
-                    onClick = onOpenAssistantSettings,
+                    onClick = onOpenAssistantTab,
                     badgeColor = if (state.micMuted) palette.danger else palette.accent
                 )
             } else {
@@ -174,6 +175,8 @@ fun HomeTopBar(
             }
         }
 
+        Spacer(Modifier.width(12.dp))
+
         // Center slot: Page Tabs (never overlapped)
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -181,29 +184,68 @@ fun HomeTopBar(
         ) {
             orderedPages.forEach { page ->
                 TvPill(
-                    text = pageNames[page] ?: "",
-                    selected = (state.currentPage == page),
+                    text = HomePageOrder.label(page),
+                    selected = (!inSettings && state.currentPage == page),
                     onClick = { onSelectPage(page) }
                 )
             }
         }
 
-        // Right slot: Daemon & Volume Status Pill
+        Spacer(Modifier.width(12.dp))
+
+        // Right slot: Compact Volume/Daemon Status + Settings Button
         Row(
             modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val statusTxt = if (state.daemonOnline) {
-                if (state.micMuted) "Громкость ${state.volumePct}% · Мик выкл" else "Громкость ${state.volumePct}%"
+                if (state.micMuted) "${state.volumePct}% · Мик выкл" else "${state.volumePct}%"
             } else {
-                "Подключение..."
+                "Offline"
             }
             TvPill(
                 text = statusTxt,
                 selected = false,
-                badgeColor = if (state.daemonOnline) palette.success else palette.warning
+                badgeColor = if (state.daemonOnline) {
+                    if (state.micMuted) palette.danger else palette.success
+                } else {
+                    palette.warning
+                }
             )
+
+            Surface(
+                onClick = onToggleSettings,
+                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(999.dp)),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (inSettings) palette.accent.copy(alpha = 0.24f) else palette.surface2,
+                    contentColor = if (inSettings) palette.textPrimary else palette.textSecondary,
+                    focusedContainerColor = if (inSettings) palette.accent else palette.surface3,
+                    focusedContentColor = if (inSettings) Color(0xFF07111F) else palette.textPrimary
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(BorderStroke(1.dp, if (inSettings) palette.accent else palette.border)),
+                    focusedBorder = Border(BorderStroke(2.dp, palette.focusBorder))
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Настройки",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Настройки",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
@@ -521,19 +563,13 @@ fun HomeCustomizationModal(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TvSettingSwitchRow(
-                            title = "Виджет погоды",
-                            subtitle = "Температура и прогноз",
-                            checked = state.widgets.weather,
-                            onToggle = { onToggleWidget("widget_weather") },
-                            modifier = Modifier.weight(1f)
-                        )
-                        TvSettingSwitchRow(
                             title = "Поиск BLE-пульта",
                             subtitle = "Заряд и звуковой сигнал",
                             checked = state.widgets.remote,
                             onToggle = { onToggleWidget("widget_remote") },
                             modifier = Modifier.weight(1f)
                         )
+                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -1196,7 +1232,7 @@ fun KeyboardImeModal(
         else -> "Установлена, но требует активации (сейчас: ${ime.defaultIme.ifBlank { "не выбрана" }})"
     }
 
-    TvDialogOverlay(onDismiss = onClose, maxWidth = 660.dp) {
+    TvDialogOverlay(onDismiss = onClose, maxWidth = 780.dp) {
         Text(
             text = "ВИРТУАЛЬНАЯ КЛАВИАТУРА",
             style = MaterialTheme.typography.headlineMedium,
@@ -1679,7 +1715,7 @@ fun OtaUpdateModal(
         else -> "Переустановить с GitHub"
     }
 
-    TvDialogOverlay(onDismiss = onClose, maxWidth = 700.dp) {
+    TvDialogOverlay(onDismiss = onClose, maxWidth = 780.dp) {
         Text(
             text = "Обновление прошивки",
             style = MaterialTheme.typography.headlineMedium,
@@ -1742,7 +1778,8 @@ fun OtaUpdateModal(
         Spacer(Modifier.height(16.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             TvActionButton(
                 text = "Проверить обновления",

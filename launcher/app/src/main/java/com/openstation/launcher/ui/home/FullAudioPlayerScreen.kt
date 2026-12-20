@@ -149,7 +149,7 @@ fun FullAudioPlayerScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Top bar: Back to Source Selection + Source Activity
@@ -426,6 +426,7 @@ fun FullAudioPlayerScreen(
                         onClick = { onPlayQueueIndex(globalIdx) },
                         selected = isCurrent,
                         cornerRadius = 14.dp,
+                        focusedScale = 1.02f,
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
                     ) {
                         Row(

@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -34,6 +33,7 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Thunderstorm
 import androidx.compose.material.icons.rounded.Tune
@@ -47,9 +47,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
@@ -88,10 +92,9 @@ fun HomeAliceScreen(
     animateOrb: Boolean,
     onTriggerAlice: () -> Unit,
     onOpenAllApps: () -> Unit,
-    onOpenCustomization: () -> Unit,
-    onOpenScreensaver: () -> Unit,
+    onOpenChannelSettings: () -> Unit,
     onOpenTimers: () -> Unit,
-    onOpenAssistantSettings: () -> Unit,
+    onOpenAssistantTab: () -> Unit,
     onLaunchApp: (HomeAppEntry) -> Unit,
     onOpenAppContextMenu: (HomeAppEntry) -> Unit,
     onLaunchRecommendation: (TvRecommendationItem) -> Unit,
@@ -117,6 +120,17 @@ fun HomeAliceScreen(
     val appEntriesByPkg = remember(state.apps) {
         state.apps.associateBy { it.pkg }
     }
+    val hasExtraWidgets = state.widgets.eq || state.widgets.bt || state.widgets.remote
+    val firstWidgetFocusRequester = remember { FocusRequester() }
+    val shelfFirstFocusRequesters = remember(visibleChannelShelves.map { it.key }) {
+        visibleChannelShelves.associate { it.key to FocusRequester() }
+    }
+    val favFirstFocusRequester = remember { FocusRequester() }
+    val firstBelowHeroFocus = when {
+        hasExtraWidgets -> firstWidgetFocusRequester
+        visibleChannelShelves.isNotEmpty() -> shelfFirstFocusRequesters[visibleChannelShelves.first().key]
+        else -> favFirstFocusRequester
+    }
 
     LaunchedEffect(state.currentPage, state.subScreen, state.activeModal) {
         if (state.currentPage == 0 && state.subScreen == HomeSubScreen.NONE && state.activeModal == HomeModal.NONE) {
@@ -128,82 +142,108 @@ fun HomeAliceScreen(
     val effName = state.assistantName.ifBlank { "Алиса" }
     val assistantActive = state.startupShowActive || state.assistantState != "idle"
 
+    val clockShadow = remember {
+        Shadow(color = Color(0xA6000000), offset = Offset(0f, 2f), blurRadius = 10f)
+    }
+    val softShadow = remember {
+        Shadow(color = Color(0x8C000000), offset = Offset(0f, 1f), blurRadius = 6f)
+    }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 32.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Hero Header: Time, Date, Weather & Quick Actions (always starts visible at top)
+        // 1. Hero Header: Clock, Date & Weather directly on wallpaper (no backdrop card)
         item(key = "hero_header") {
-            TvCardContainer(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                cornerRadius = 20.dp,
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp)
+                    .padding(horizontal = 28.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // Left: Large Clock + Date
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.topClock,
-                            style = MaterialTheme.typography.displayLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary,
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = state.fullDate.ifBlank { state.topDate },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (assistantActive) {
-                            Spacer(Modifier.height(10.dp))
-                            Surface(
-                                onClick = onTriggerAlice,
-                                onLongClick = onOpenAssistantSettings,
-                                shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(999.dp)),
-                                colors = ClickableSurfaceDefaults.colors(
-                                    containerColor = palette.accent.copy(alpha = 0.16f),
-                                    contentColor = palette.textPrimary,
-                                    focusedContainerColor = palette.surface3,
-                                    focusedContentColor = palette.textPrimary
-                                ),
-                                border = ClickableSurfaceDefaults.border(
-                                    border = Border(BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f))),
-                                    focusedBorder = Border(BorderStroke(2.dp, palette.focusBorder))
-                                )
+                // Left: Large Clock + Date directly over wallpaper
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.topClock,
+                        style = MaterialTheme.typography.displayLarge.copy(
+                            fontSize = 54.sp,
+                            lineHeight = 58.sp,
+                            shadow = clockShadow
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = state.fullDate.ifBlank { state.topDate },
+                        style = MaterialTheme.typography.titleMedium.copy(shadow = softShadow),
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (assistantActive) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            onClick = onTriggerAlice,
+                            onLongClick = onOpenAssistantTab,
+                            shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(999.dp)),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = palette.accent.copy(alpha = 0.22f),
+                                contentColor = palette.textPrimary,
+                                focusedContainerColor = palette.surface3,
+                                focusedContentColor = palette.textPrimary
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f))),
+                                focusedBorder = Border(BorderStroke(2.dp, palette.focusBorder))
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AliceOrbCanvas(
-                                        modifier = Modifier.size(24.dp),
-                                        animate = animateOrb
-                                    )
-                                    Text(
-                                        text = state.orbDisplayText.ifBlank { "$effName активна..." },
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                AliceOrbCanvas(
+                                    modifier = Modifier.size(24.dp),
+                                    animate = animateOrb
+                                )
+                                Text(
+                                    text = state.orbDisplayText.ifBlank { "$effName активна..." },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
+                }
 
-                    // Center-Right: Clickable Weather Card (receives initial top focus so page stays scrolled to top)
+                // Right: Ringing alarm (only when ringing) + Weather directly over wallpaper
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (state.ringingAlarmIsTimer != null) {
+                        TvActionButton(
+                            text = if (state.ringingAlarmIsTimer) "Сработал таймер!" else "Звонит будильник!",
+                            onClick = onOpenTimers,
+                            tone = TvButtonTone.Danger,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            leading = {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        )
+                    }
+
                     val weatherSign = if (state.weatherValid && state.weatherTemp > 0) "+" else ""
                     val weatherTempTxt = if (state.weatherValid) "$weatherSign${state.weatherTemp}°" else "--°"
                     val weatherCityTxt = if (state.weatherValid && state.weatherCity.isNotBlank()) {
@@ -217,64 +257,80 @@ fun HomeAliceScreen(
                         "Спросите «$effName, какая погода?»"
                     }
 
-                    TvCardContainer(
+                    val weatherKind = if (state.weatherValid) {
+                        com.openstation.launcher.station.ScreensaverScenes.weatherIconKind(state.weatherCondition)
+                    } else {
+                        com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.CLOUD
+                    }
+                    val weatherIcon = when (weatherKind) {
+                        com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SUN -> Icons.Rounded.WbSunny
+                        com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.RAIN -> Icons.Rounded.WaterDrop
+                        com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.THUNDER -> Icons.Rounded.Thunderstorm
+                        com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SNOW -> Icons.Rounded.AcUnit
+                        else -> Icons.Rounded.Cloud
+                    }
+
+                    Surface(
+                        onClick = onOpenWeather,
                         modifier = Modifier
-                            .widthIn(min = 210.dp, max = 250.dp)
+                            .widthIn(min = 190.dp, max = 300.dp)
                             .focusRequester(firstFocusRequester)
                             .onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft && !assistantActive) {
-                                    onSwitchPage(1)
-                                    true
-                                } else false
+                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when {
+                                    ev.key == Key.DirectionLeft && !assistantActive -> {
+                                        onSwitchPage(1)
+                                        true
+                                    }
+                                    ev.key == Key.DirectionRight && state.ringingAlarmIsTimer == null -> {
+                                        onSwitchPage(2)
+                                        true
+                                    }
+                                    ev.key == Key.DirectionDown -> {
+                                        runCatching { firstBelowHeroFocus?.requestFocus() }.getOrNull() == true
+                                    }
+                                    else -> false
+                                }
                             },
-                        onClick = onOpenWeather,
-                        cornerRadius = 18.dp,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+                        shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(18.dp)),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = Color.Transparent,
+                            contentColor = palette.textPrimary,
+                            focusedContainerColor = palette.surface2.copy(alpha = 0.58f),
+                            focusedContentColor = palette.textPrimary
+                        ),
+                        border = ClickableSurfaceDefaults.border(
+                            border = Border(BorderStroke(1.dp, Color.Transparent)),
+                            focusedBorder = Border(BorderStroke(2.dp, palette.focusBorder))
+                        )
                     ) {
                         Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val weatherKind = if (state.weatherValid) {
-                                com.openstation.launcher.station.ScreensaverScenes.weatherIconKind(state.weatherCondition)
-                            } else {
-                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.CLOUD
-                            }
-                            val weatherIcon = when (weatherKind) {
-                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SUN -> Icons.Rounded.WbSunny
-                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.RAIN -> Icons.Rounded.WaterDrop
-                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.THUNDER -> Icons.Rounded.Thunderstorm
-                                com.openstation.launcher.station.ScreensaverScenes.WeatherIconKind.SNOW -> Icons.Rounded.AcUnit
-                                else -> Icons.Rounded.Cloud
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(palette.accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = weatherIcon,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = weatherIcon,
+                                contentDescription = "Погода",
+                                tint = palette.accent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Column {
                                 Row(
                                     verticalAlignment = Alignment.Bottom,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
                                         text = weatherTempTxt,
-                                        style = MaterialTheme.typography.headlineMedium,
+                                        style = MaterialTheme.typography.headlineLarge.copy(shadow = clockShadow),
                                         fontWeight = FontWeight.Bold,
                                         color = palette.textPrimary
                                     )
                                     Text(
                                         text = weatherCityTxt,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.titleSmall.copy(shadow = softShadow),
+                                        fontWeight = FontWeight.SemiBold,
                                         color = palette.accent,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -282,7 +338,7 @@ fun HomeAliceScreen(
                                 }
                                 Text(
                                     text = weatherDescTxt,
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.copy(shadow = softShadow),
                                     color = palette.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -290,68 +346,45 @@ fun HomeAliceScreen(
                             }
                         }
                     }
-
-                    // Far Right: Quick Utility Pills
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TvActionButton(
-                                text = "Заставка",
-                                onClick = onOpenScreensaver,
-                                tone = TvButtonTone.Secondary,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                leading = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Bedtime,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                            TvActionButton(
-                                text = "Вид",
-                                onClick = onOpenCustomization,
-                                tone = TvButtonTone.Secondary,
-                                modifier = Modifier.onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionRight) {
-                                        onSwitchPage(2)
-                                        true
-                                    } else false
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                leading = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                        }
-                        if (state.ringingAlarmIsTimer != null) {
-                            TvActionButton(
-                                text = if (state.ringingAlarmIsTimer) "Сработал таймер!" else "Звонит будильник!",
-                                onClick = onOpenTimers,
-                                tone = TvButtonTone.Danger,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                leading = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.NotificationsActive,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // 2. Optional User-Enabled Widgets Row (only shown if user toggled any in Home Customization)
-        if (state.widgets.eq || state.widgets.bt || state.widgets.remote) {
+        // 2. RSS News Ticker Row (reserved strip under clock & weather for RSS feed sources)
+        item(key = "home_news_ticker_placeholder") {
+            TvCardContainer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
+                cornerRadius = 14.dp,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RssFeed,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    TvPill(text = "RSS", selected = true)
+                    Text(
+                        text = "Лента новостей — здесь будет бегущая строка из выбранных источников",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // 2b. Optional User-Enabled Widgets Row (EQ / BT / Remote; weather is always in hero header)
+        if (hasExtraWidgets) {
             item(key = "home_widgets") {
                 Row(
                     modifier = Modifier
@@ -366,7 +399,7 @@ fun HomeAliceScreen(
                                 preset = state.eqPreset,
                                 bands10 = state.eqBands10.toFloatArray(),
                                 bassBoost = state.bassBoost,
-                                focusRequester = remember { FocusRequester() },
+                                focusRequester = firstWidgetFocusRequester,
                                 onCyclePreset = onCycleEqPreset,
                                 onStepChannel = onStepEqChannel,
                                 onAdjustingChanged = onEqAdjustingChanged
@@ -380,9 +413,12 @@ fun HomeAliceScreen(
                             else -> "Выключена · Нажмите для пары"
                         }
                         TvCardContainer(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (!state.widgets.eq) Modifier.focusRequester(firstWidgetFocusRequester) else Modifier),
                             onClick = onToggleBt,
                             cornerRadius = 16.dp,
+                            focusedScale = 1.02f,
                             contentPadding = PaddingValues(16.dp)
                         ) {
                             Row(
@@ -420,9 +456,15 @@ fun HomeAliceScreen(
                             "Нажмите — пульт запищит"
                         }
                         TvCardContainer(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (!state.widgets.eq && !state.widgets.bt) Modifier.focusRequester(firstWidgetFocusRequester)
+                                    else Modifier
+                                ),
                             onClick = onFindRemote,
                             cornerRadius = 16.dp,
+                            focusedScale = 1.02f,
                             contentPadding = PaddingValues(16.dp)
                         ) {
                             Row(
@@ -463,6 +505,12 @@ fun HomeAliceScreen(
             val channelLogoBmp = rememberUrlImageBitmap(shelf.logoUri)
             val showSub = shelf.appLabel.isNotBlank() &&
                 !shelf.title.contains(shelf.appLabel, ignoreCase = true)
+            val shelfFirstFocus = shelfFirstFocusRequesters.getValue(shelf.key)
+            val downToFirstCardModifier = Modifier.onPreviewKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                    runCatching { shelfFirstFocus.requestFocus() }.getOrDefault(false)
+                } else false
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TvSectionHeader(
@@ -489,7 +537,8 @@ fun HomeAliceScreen(
                             if (shelfIdx == 0) {
                                 TvActionButton(
                                     text = "Каналы",
-                                    onClick = onOpenCustomization,
+                                    onClick = onOpenChannelSettings,
+                                    modifier = downToFirstCardModifier,
                                     tone = TvButtonTone.Secondary,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                     leading = {
@@ -504,6 +553,7 @@ fun HomeAliceScreen(
                                 TvActionButton(
                                     text = "Открыть",
                                     onClick = { onOpenChannelLink(shelf) },
+                                    modifier = downToFirstCardModifier,
                                     tone = TvButtonTone.Secondary,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
                                 )
@@ -512,18 +562,22 @@ fun HomeAliceScreen(
                     }
                 )
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRestorer(shelfFirstFocus),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
                 ) {
                     itemsIndexed(shelf.items, key = { _, item -> "${shelf.key}_${item.id}" }) { idx, item ->
                         val focusMod = if (idx == 0) {
-                            Modifier.onPreviewKeyEvent { ev ->
-                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
-                                    onSwitchPage(1)
-                                    true
-                                } else false
-                            }
+                            Modifier
+                                .focusRequester(shelfFirstFocus)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                        onSwitchPage(1)
+                                        true
+                                    } else false
+                                }
                         } else Modifier
 
                         when {
@@ -565,6 +619,11 @@ fun HomeAliceScreen(
                         TvActionButton(
                             text = "Все приложения",
                             onClick = onOpenAllApps,
+                            modifier = Modifier.onPreviewKeyEvent { ev ->
+                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                    runCatching { favFirstFocusRequester.requestFocus() }.getOrDefault(false)
+                                } else false
+                            },
                             tone = TvButtonTone.Secondary,
                             leading = {
                                 Icon(
@@ -578,27 +637,31 @@ fun HomeAliceScreen(
                 )
 
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRestorer(favFirstFocusRequester),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
                 ) {
                     itemsIndexed(favoriteApps, key = { _, app -> app.pkg }) { idx, app ->
                         FavoriteCircleAppTile(
                             app = app,
-                            modifier = Modifier.onPreviewKeyEvent { ev ->
-                                if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when {
-                                    idx == 0 && ev.key == Key.DirectionLeft -> {
-                                        onSwitchPage(1)
-                                        true
+                            modifier = Modifier
+                                .then(if (idx == 0) Modifier.focusRequester(favFirstFocusRequester) else Modifier)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                    when {
+                                        idx == 0 && ev.key == Key.DirectionLeft -> {
+                                            onSwitchPage(1)
+                                            true
+                                        }
+                                        ev.key == Key.DirectionDown -> {
+                                            onOpenAllApps()
+                                            true
+                                        }
+                                        else -> false
                                     }
-                                    ev.key == Key.DirectionDown -> {
-                                        onOpenAllApps()
-                                        true
-                                    }
-                                    else -> false
-                                }
-                            },
+                                },
                             onClick = { onLaunchApp(app) },
                             onLongClick = { onOpenAppContextMenu(app) }
                         )
@@ -679,6 +742,7 @@ fun HomeAliceScreen(
                     },
                 onClick = onOpenAllApps,
                 cornerRadius = 18.dp,
+                focusedScale = 1.02f,
                 contentPadding = PaddingValues(horizontal = 22.dp, vertical = 14.dp)
             ) {
                 Row(

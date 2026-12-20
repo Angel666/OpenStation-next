@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,12 +20,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Gamepad
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,7 +46,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
@@ -64,31 +63,37 @@ import com.openstation.launcher.ui.overlay.LiveOrbState
 import com.openstation.launcher.ui.theme.LocalOpenStationPalette
 import com.openstation.launcher.voice.AssistantPersonalities
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantSettingsScreen(
     state: HomeUiState,
+    firstFocusRequester: FocusRequester,
     animateOrb: Boolean,
     onTriggerAlice: () -> Unit,
+    onToggleEnabled: () -> Unit,
     onToggleMic: () -> Unit,
     onToggleEchoGuard: () -> Unit,
     onToggleFreeBargeIn: () -> Unit,
+    onToggleQuickCommands: () -> Unit,
+    onToggleChime: () -> Unit,
+    onSetRouting: (String) -> Unit,
+    onSetLocalReplyVoice: (String) -> Unit,
+    onSetLiveCommandReply: (String) -> Unit,
     onSetName: (String) -> Unit,
     onSetWakePhrase: (String) -> Unit,
     onSetVoice: (String) -> Unit,
     onSetPrompt: (String) -> Unit,
-    onOpenBlindControls: () -> Unit,
-    onBackToStation: () -> Unit
+    onSwitchToHome: () -> Unit
 ) {
     val palette = LocalOpenStationPalette.current
-    val orbFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
     var editingCustomName by remember { mutableStateOf(false) }
     var customNameDraft by remember(state.assistantName) { mutableStateOf(state.assistantName) }
 
     LaunchedEffect(state.currentPage, state.subScreen, state.activeModal) {
-        if (state.currentPage == 2 && state.subScreen == HomeSubScreen.ASSISTANT_SETTINGS && state.activeModal == HomeModal.NONE) {
+        if (state.currentPage == 2 && state.subScreen == HomeSubScreen.NONE && state.activeModal == HomeModal.NONE) {
             listState.scrollToItem(0)
-            runCatching { orbFocus.requestFocus() }
+            runCatching { firstFocusRequester.requestFocus() }
         }
     }
 
@@ -122,7 +127,8 @@ fun AssistantSettingsScreen(
             if (state.assistantEnabled && !state.micMuted) {
                 "$effName $readyWordLow · Нажмите на Сферу или скажите «$effName»"
             } else {
-                "Микрофон выключен · Нажмите для запуска вручную"
+                if (!state.assistantEnabled) "Ассистент отключён · Включите переключатель ниже"
+                else "Микрофон выключен · Нажмите на Сферу для запуска вручную"
             }
         )
     }
@@ -134,56 +140,46 @@ fun AssistantSettingsScreen(
     val showWakeRow = isAlisa && state.assistantWakeAvailablePhrases.isNotEmpty()
     val curPromptKey = AssistantPersonalities.keyForPrompt(state.assistantPrompt)
 
+    val routingModes = remember {
+        listOf(
+            "offline" to "Офлайн",
+            "hybrid" to "Гибрид",
+            "live" to "Gemini Live",
+            "pc" to "ПК (Ollama)",
+            "cloud" to "Облако LLM"
+        )
+    }
+    val localReplyModes = remember {
+        listOf(
+            "screen" to "Экран",
+            "clips" to "Фразы",
+            "tts" to "Голос TTS"
+        )
+    }
+    val liveCmdModes = remember {
+        listOf(
+            "voice" to "Голосом",
+            "screen" to "Только экран",
+            "screen_chime" to "Экран + звук",
+            "silent" to "Тихо"
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 32.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Top Back Bar -> Station Info & Settings
-            item(key = "assistant_top_bar") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TvActionButton(
-                        text = "К настройкам станции",
-                        onClick = onBackToStation,
-                        tone = TvButtonTone.Secondary,
-                        modifier = Modifier.onPreviewKeyEvent { ev ->
-                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                                onBackToStation()
-                                true
-                            } else false
-                        },
-                        leading = {
-                            Icon(Icons.Rounded.KeyboardArrowUp, null, modifier = Modifier.size(18.dp))
-                        }
-                    )
-
-                    TvActionButton(
-                        text = "Кнопки и жесты пульта",
-                        onClick = onOpenBlindControls,
-                        tone = TvButtonTone.Secondary,
-                        leading = {
-                            Icon(Icons.Rounded.Gamepad, null, modifier = Modifier.size(18.dp))
-                        }
-                    )
-                }
-            }
-
-            // 2. Hero Orb + Live Status Card
+            // 1. Hero Orb + Live Status Card
             item(key = "assistant_orb_hero") {
                 TvCardContainer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp),
                     cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp)
+                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -193,11 +189,11 @@ fun AssistantSettingsScreen(
                         Surface(
                             onClick = onTriggerAlice,
                             modifier = Modifier
-                                .size(164.dp)
-                                .focusRequester(orbFocus)
+                                .size(156.dp)
+                                .focusRequester(firstFocusRequester)
                                 .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp) {
-                                        onBackToStation()
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                        onSwitchToHome()
                                         true
                                     } else false
                                 },
@@ -226,21 +222,41 @@ fun AssistantSettingsScreen(
                                 .animateContentSize()
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(accent)
-                                )
-                                Text(
-                                    text = stateLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accent
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(accent)
+                                    )
+                                    Text(
+                                        text = stateLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TvPill(
+                                        text = "Режим: ${homeRoutingLabel(state.assistantRouting)}",
+                                        selected = false,
+                                        badgeColor = palette.accent
+                                    )
+                                    TvPill(
+                                        text = "Голос: ${StationCapabilities.voices.firstOrNull { it.first == state.assistantVoice }?.second ?: state.assistantVoice}",
+                                        selected = false
+                                    )
+                                }
                             }
                             if (userTxt.isNotEmpty() && display != "«$userTxt»") {
                                 Spacer(Modifier.height(6.dp))
@@ -274,35 +290,186 @@ fun AssistantSettingsScreen(
                 }
             }
 
-            // 3. Voice & Sensitivity Switches
+            // 2. Main Assistant Toggles (2 rows of 3)
             item(key = "assistant_toggles") {
-                Row(
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TvSettingSwitchRow(
+                            title = "Голосовой ассистент",
+                            subtitle = if (state.assistantEnabled) "Отклик по имени активен" else "Отключён",
+                            checked = state.assistantEnabled,
+                            onToggle = onToggleEnabled,
+                            modifier = Modifier
+                                .weight(1f)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                        onSwitchToHome()
+                                        true
+                                    } else false
+                                }
+                        )
+                        TvSettingSwitchRow(
+                            title = "Микрофон станции",
+                            subtitle = if (state.micMuted) "Выключен" else "Активен",
+                            checked = !state.micMuted,
+                            onToggle = onToggleMic,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvSettingSwitchRow(
+                            title = "Защита от эха",
+                            subtitle = if (state.echoGuard) "Игнорировать свой голос" else "Открытый микрофон",
+                            checked = state.echoGuard,
+                            onToggle = onToggleEchoGuard,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TvSettingSwitchRow(
+                            title = "Свободное перебивание",
+                            subtitle = if (state.freeBargeIn) "Без слова активации (бета)" else "Только по имени",
+                            checked = state.freeBargeIn,
+                            onToggle = onToggleFreeBargeIn,
+                            modifier = Modifier
+                                .weight(1f)
+                                .onPreviewKeyEvent { ev ->
+                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                        onSwitchToHome()
+                                        true
+                                    } else false
+                                }
+                        )
+                        TvSettingSwitchRow(
+                            title = "Быстрые команды",
+                            subtitle = if (state.assistantQuickCommands) "Пауза, дальше без «$effName»" else "Только после «$effName»",
+                            checked = state.assistantQuickCommands,
+                            onToggle = onToggleQuickCommands,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TvSettingSwitchRow(
+                            title = "Звук отклика",
+                            subtitle = if (state.assistantChimeEnabled) "Сигнал при активации" else "Бесшумный старт",
+                            checked = state.assistantChimeEnabled,
+                            onToggle = onToggleChime,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 3. Routing Mode & Reply Voice
+            item(key = "assistant_routing_and_replies") {
+                TvCardContainer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 24.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(18.dp)
                 ) {
-                    TvSettingSwitchRow(
-                        title = "Микрофон станции",
-                        subtitle = if (state.micMuted) "Выключен" else "Активен",
-                        checked = !state.micMuted,
-                        onToggle = onToggleMic,
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "РЕЖИМ РАБОТЫ АССИСТЕНТА",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent
                     )
-                    TvSettingSwitchRow(
-                        title = "Защита от эха",
-                        subtitle = if (state.echoGuard) "Игнорировать свой голос" else "Открытый микрофон",
-                        checked = state.echoGuard,
-                        onToggle = onToggleEchoGuard,
-                        modifier = Modifier.weight(1f)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = if ((state.assistantRouting == "live" || state.assistantRouting == "hybrid") && !state.geminiApiKeySet) {
+                            "Локальные команды работают офлайн; API-ключ Gemini или адрес ПК задаются в Веб-пульте (${state.localIp}:8080)."
+                        } else {
+                            "Определяет, где обрабатываются сложные диалоги (локальные команды ТВ, музыки и таймеров работают сразу на станции)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
                     )
-                    TvSettingSwitchRow(
-                        title = "Свободное перебивание",
-                        subtitle = if (state.freeBargeIn) "Без слова активации (бета)" else "Выключено",
-                        checked = state.freeBargeIn,
-                        onToggle = onToggleFreeBargeIn,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(routingModes, key = { _, item -> item.first }) { idx, (id, lbl) ->
+                            TvPill(
+                                text = lbl,
+                                selected = (id == state.assistantRouting),
+                                modifier = if (idx == 0) {
+                                    Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                            onSwitchToHome()
+                                            true
+                                        } else false
+                                    }
+                                } else Modifier,
+                                onClick = { onSetRouting(id) }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ОЗВУЧКА ЛОКАЛЬНЫХ КОМАНД",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.accent
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(localReplyModes, key = { _, item -> item.first }) { idx, (id, lbl) ->
+                                    TvPill(
+                                        text = lbl,
+                                        selected = (id == state.assistantLocalReplyVoice),
+                                        modifier = if (idx == 0) {
+                                            Modifier.onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                    onSwitchToHome()
+                                                    true
+                                                } else false
+                                            }
+                                        } else Modifier,
+                                        onClick = { onSetLocalReplyVoice(id) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1.2f)) {
+                            Text(
+                                text = "ОТВЕТ НА КОМАНДЫ В GEMINI LIVE",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.accent
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(liveCmdModes, key = { it.first }) { (id, lbl) ->
+                                    TvPill(
+                                        text = lbl,
+                                        selected = (id == state.assistantLiveCommandReply),
+                                        onClick = { onSetLiveCommandReply(id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -321,15 +488,23 @@ fun AssistantSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         color = palette.accent
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(presetNames) { name ->
+                        itemsIndexed(presetNames, key = { _, name -> name }) { idx, name ->
                             TvPill(
                                 text = name,
                                 selected = name == matchedPreset,
+                                modifier = if (idx == 0) {
+                                    Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                            onSwitchToHome()
+                                            true
+                                        } else false
+                                    }
+                                } else Modifier,
                                 onClick = { onSetName(name) }
                             )
                         }
@@ -346,7 +521,7 @@ fun AssistantSettingsScreen(
                     }
 
                     if (showWakeRow) {
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
                         Text(
                             text = "ШТАТНЫЙ СПОТТЕР (ДЛЯ ИМЕНИ «АЛИСА»)",
                             style = MaterialTheme.typography.labelMedium,
@@ -355,12 +530,20 @@ fun AssistantSettingsScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            listOf("alisa" to "Алиса", "yandex" to "Яндекс").forEach { (id, lbl) ->
+                            listOf("alisa" to "Алиса", "yandex" to "Яндекс").forEachIndexed { idx, (id, lbl) ->
                                 val phraseRu = if (id == "yandex") "яндекс" else "алиса"
                                 val avail = state.assistantWakeAvailablePhrases.contains(phraseRu)
                                 TvPill(
                                     text = if (avail) lbl else "$lbl (недоступно)",
                                     selected = avail && (id == state.assistantWakePhrase),
+                                    modifier = if (idx == 0) {
+                                        Modifier.onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                                onSwitchToHome()
+                                                true
+                                            } else false
+                                        }
+                                    } else Modifier,
                                     onClick = if (avail) { { onSetWakePhrase(id) } } else null
                                 )
                             }
@@ -384,15 +567,23 @@ fun AssistantSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         color = palette.accent
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(StationCapabilities.voices) { (id, lbl) ->
+                        itemsIndexed(StationCapabilities.voices, key = { _, item -> item.first }) { idx, (id, lbl) ->
                             TvPill(
                                 text = lbl,
                                 selected = (id == state.assistantVoice),
+                                modifier = if (idx == 0) {
+                                    Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                            onSwitchToHome()
+                                            true
+                                        } else false
+                                    }
+                                } else Modifier,
                                 onClick = { onSetVoice(id) }
                             )
                         }
@@ -415,15 +606,23 @@ fun AssistantSettingsScreen(
                         fontWeight = FontWeight.Bold,
                         color = palette.accent
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(AssistantPersonalities.presets) { (key, label, fullPrompt) ->
+                        itemsIndexed(AssistantPersonalities.presets, key = { _, item -> item.first }) { idx, (key, label, fullPrompt) ->
                             TvPill(
                                 text = label,
                                 selected = (key == curPromptKey),
+                                modifier = if (idx == 0) {
+                                    Modifier.onPreviewKeyEvent { ev ->
+                                        if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionLeft) {
+                                            onSwitchToHome()
+                                            true
+                                        } else false
+                                    }
+                                } else Modifier,
                                 onClick = { onSetPrompt(fullPrompt) }
                             )
                         }

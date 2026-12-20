@@ -294,7 +294,7 @@ fun HomeMusicScreen(
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)
                             ) {
                                 items(moods, key = { it.key }) { mood ->
                                     val active = snap.sourceType == "my_wave" && snap.waveMood == mood.key
@@ -321,7 +321,7 @@ fun HomeMusicScreen(
                                 LazyRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 4.dp)
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)
                                 ) {
                                     items(state.ymPlaylistsPreview, key = { "${it.uid}_${it.kind}" }) { pl ->
                                         TvCardContainer(
@@ -394,6 +394,7 @@ fun HomeMusicScreen(
                                 onClick = { onPlayQueueIndex(globalIdx) },
                                 selected = isCurrent,
                                 cornerRadius = 13.dp,
+                                focusedScale = 1.02f,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                             ) {
                                 Row(
@@ -670,7 +671,7 @@ fun HomeMusicScreen(
             onClick = onOpenFullAudioPlayer,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 4.dp)
+                .padding(horizontal = 24.dp, vertical = 8.dp)
                 .onPreviewKeyEvent { ev ->
                     if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
                         onOpenFullAudioPlayer()
@@ -765,6 +766,8 @@ fun HomeMusicScreen(
                         )
                     }
                 }
+
+                Spacer(Modifier.width(12.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

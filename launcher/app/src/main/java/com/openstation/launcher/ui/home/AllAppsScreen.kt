@@ -26,7 +26,11 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,11 +76,17 @@ fun AllAppsScreen(
     val palette = LocalOpenStationPalette.current
     val firstAppFocus = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
+    var clickArmed by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.currentPage, state.subScreen, state.activeModal) {
-        if (state.currentPage == 0 && state.subScreen == HomeSubScreen.ALL_APPS && state.activeModal == HomeModal.NONE) {
+        val active = (state.currentPage == 0 && state.subScreen == HomeSubScreen.ALL_APPS && state.activeModal == HomeModal.NONE) ||
+            state.activeModal == HomeModal.APPS_DRAWER
+        if (active) {
+            clickArmed = false
             gridState.scrollToItem(0)
             runCatching { firstAppFocus.requestFocus() }
+            delay(250L)
+            clickArmed = true
         }
     }
 
@@ -173,7 +183,7 @@ fun AllAppsScreen(
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 6.dp)
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
         ) {
             itemsIndexed(state.apps, key = { _, app -> app.pkg }) { idx, app ->
                 val isMoving = state.reorderingPkg == app.pkg
@@ -195,10 +205,11 @@ fun AllAppsScreen(
                             } else Modifier
                         ),
                     onClick = {
+                        if (!clickArmed) return@AppGridTile
                         if (state.reorderingPkg != null) onFinishReorder() else onLaunchApp(app)
                     },
                     onLongClick = {
-                        if (state.reorderingPkg == null) onOpenAppContextMenu(app)
+                        if (clickArmed && state.reorderingPkg == null) onOpenAppContextMenu(app)
                     },
                     onMoveReorderingApp = onMoveReorderingApp,
                     onFinishReorder = onFinishReorder,
@@ -211,7 +222,7 @@ fun AllAppsScreen(
 
         // Dedicated Bottom Banner: APK Installer / App Market
         Surface(
-            onClick = onOpenMarket,
+            onClick = { if (clickArmed) onOpenMarket() },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp),
@@ -301,7 +312,7 @@ private fun AppGridTile(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier
-            .height(108.dp)
+            .height(114.dp)
             .focusRequester(requester)
             .onPreviewKeyEvent { ev ->
                 if (!isMoving || ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

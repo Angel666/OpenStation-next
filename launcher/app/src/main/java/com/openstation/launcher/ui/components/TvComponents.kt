@@ -340,6 +340,7 @@ fun TvCardContainer(
     onLongClick: (() -> Unit)? = null,
     selected: Boolean = false,
     cornerRadius: Dp = 16.dp,
+    focusedScale: Float = 1.03f,
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -353,7 +354,7 @@ fun TvCardContainer(
             onLongClick = onLongClick,
             modifier = modifier,
             shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(cornerRadius)),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = focusedScale),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = baseBg,
                 contentColor = palette.textPrimary,

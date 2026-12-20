@@ -54,7 +54,15 @@ enum class HomeSubScreen {
     NONE,
     FULL_AUDIO_PLAYER,
     ALL_APPS,
-    ASSISTANT_SETTINGS
+    SETTINGS
+}
+
+enum class SettingsTab(val title: String) {
+    GENERAL("Станция"),
+    APPEARANCE("Оформление"),
+    SOUND_LIGHT("Звук и свет"),
+    REMOTE_INPUT("Пульт и ТВ"),
+    PLUGINS("Плагины")
 }
 
 enum class HomeModal {
@@ -92,8 +100,9 @@ data class HomeImeStatus(
 )
 
 data class HomeUiState(
-    val currentPage: Int = 0, // 0 = Главная, 1 = Музыка, 2 = Станция
+    val currentPage: Int = 0, // 0 = Главная, 1 = Музыка, 2 = Ассистент
     val subScreen: HomeSubScreen = HomeSubScreen.NONE,
+    val settingsTab: SettingsTab = SettingsTab.GENERAL,
     val themeId: String = LiquidGlassKit.currentThemeId,
     val topClock: String = "--:--",
     val topDate: String = "",
@@ -121,6 +130,12 @@ data class HomeUiState(
     val assistantWakeAvailablePhrases: Set<String> = emptySet(),
     val assistantVoice: String = "Aoede",
     val assistantPrompt: String = "",
+    val assistantRouting: String = "offline",
+    val assistantLocalReplyVoice: String = "screen",
+    val assistantLiveCommandReply: String = "voice",
+    val assistantQuickCommands: Boolean = true,
+    val assistantChimeEnabled: Boolean = true,
+    val geminiApiKeySet: Boolean = false,
     val liveUserText: String = "",
     val orbDisplayText: String = "",
     val startupShowActive: Boolean = false,
@@ -214,6 +229,27 @@ fun homeEqLabel(preset: String): String = when (preset) {
     "flat" -> "Обычный"
     "custom" -> "Кастом"
     else -> "Баланс"
+}
+
+fun homeRoutingLabel(routing: String): String = when (routing) {
+    "live" -> "Gemini Live"
+    "hybrid" -> "Гибрид"
+    "pc" -> "ПК (Ollama)"
+    "cloud" -> "Облако LLM"
+    else -> "Офлайн"
+}
+
+fun homeLocalReplyVoiceLabel(mode: String): String = when (mode) {
+    "clips" -> "Фразы"
+    "tts" -> "Голос TTS"
+    else -> "Экран"
+}
+
+fun homeLiveCommandReplyLabel(mode: String): String = when (mode) {
+    "screen" -> "Только экран"
+    "screen_chime" -> "Экран + звук"
+    "silent" -> "Тихо"
+    else -> "Голосом"
 }
 
 fun formatDurationMs(ms: Long): String {
