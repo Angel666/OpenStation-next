@@ -88,9 +88,11 @@ public:
     /**
      * Process a single 16 kHz frame in place (`mic` overwritten by echo-cancelled output).
      * Both `mic` and `ref` should already be high-pass filtered (>95 Hz).
+     * `aes_strength` in [0..1] scales post-NLMS residual echo suppression (0 = linear NLMS only).
      */
-    void process_block(float* mic, const float* ref, size_t count) {
+    void process_block(float* mic, const float* ref, size_t count, float aes_strength = 0.50f) {
         if (!mic || !ref || count == 0) return;
+        const float aes = std::clamp(aes_strength, 0.0f, 1.0f);
 
         float* wp = w_.data();
         for (size_t i = 0; i < count; ++i) {
@@ -237,10 +239,12 @@ public:
             // Smooth nonlinear residual echo suppression strictly during single-talk playback
             // so speaker cabinet distortion never blocks wake words without harming near-end speech.
             float out = err;
-            if (!double_talk && yhat_env_ > 25.0f) {
+            if (aes > 0.001f && !double_talk && yhat_env_ > 25.0f) {
+                const float min_sup = 0.65f - 0.53f * aes; // 0.5 -> ~0.385, 1.0 -> 0.12
+                const float weight = aes;
                 const float sup = std::clamp(
-                    err_env_ / std::max(err_env_ + 0.50f * yhat_env_, 1.0f),
-                    0.30f, 1.0f);
+                    err_env_ / std::max(err_env_ + weight * yhat_env_, 1.0f),
+                    min_sup, 1.0f);
                 out *= sup;
             }
             mic[i] = out;

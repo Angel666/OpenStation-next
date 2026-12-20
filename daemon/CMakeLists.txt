@@ -160,6 +160,7 @@ if(OPENSTATION_BUILD_TESTS)
     set(OPENSTATION_HEADER_ONLY_TESTS
         aec_filter_test
         alsa_card_discovery_test
+        alsa_dsp_test
         alarm_schedule_test
         alsa_mixer_policy_test
         apk_path_test

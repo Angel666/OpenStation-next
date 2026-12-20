@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "hw/aec_filter.hpp"
+#include "hw/alsa_dsp.hpp"
 #include "hw/room_measurement.hpp"
 #include "hw/audio_recovery_policy.hpp"
 #include "utils/json_min.hpp"
@@ -169,6 +170,8 @@ private:
     bool aec_x_clean_ = true;
     Hpf95State hp_mic_;
     Hpf95State hp_ref_;
+    AlsaDspPipeline alsa_dsp_;
+    AlsaDspTelemetry dsp_tel_;
     float agc_gain_ = 1.0f;
     float agc_noise_floor_ = 55.0f;
     int agc_hold_frames_ = 0;

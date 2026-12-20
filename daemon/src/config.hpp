@@ -92,6 +92,13 @@ struct AudioConfig {
     std::string capture_mode = "aaudio"; // aaudio (stock 1ch 16k libyandexvqe hardware DSP), alsa_16ch, or alsa_pcm1 (prefer D1c)
     int primary_mic_channel = -1;      // 0..15 or -1 = 7-mic array beamform average
     int loopback_channel = 8;          // reference channel in 16ch frame (calibrated empirically)
+    std::string dsp_beam_mode = "adaptive"; // adaptive (7-mic TDOA), omni, single
+    int dsp_hpf_hz = 95;               // 0 (off), 75, 95, 130 Hz high-pass cutoff
+    int dsp_ns_level = 55;             // 0..100% STFT Wiener noise suppression
+    int dsp_aec_strength = 65;         // 0..100% post-NLMS residual echo suppression
+    bool dsp_agc_enable = true;        // far-field AGC enabled in custom DSP
+    int dsp_agc_target = 1800;         // 800..4000 target RMS for custom DSP AGC
+    int dsp_voice_clarity = 25;        // 0..100% presence shelf for consonant clarity
 };
 
 struct LocationConfig {

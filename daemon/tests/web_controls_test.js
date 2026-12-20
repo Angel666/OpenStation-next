@@ -289,5 +289,16 @@ test("weather settings map to location section and include provider and refresh 
   assert.equal(scope.sectionForControlId("locWeatherProvider"), "location");
   assert.equal(scope.sectionForControlId("locWeatherRefreshMin"), "location");
   assert.equal(scope.sectionForControlId("astKwsThreshold"), "assistant");
+  for (const id of ["pdmGain", "pdmFilter", "aecEnable", "primaryMicChannel", "loopbackChannel",
+                   "dspBeamMode", "dspHpfHz", "dspNsLevel", "dspAecStrength", "dspAgcEnable", "dspAgcTarget", "dspVoiceClarity"]) {
+    assert.equal(scope.sectionForControlId(id), "audio");
+  }
 });
+
+test("micInputLabel formats active custom DSP label", () => {
+  const label = vm.runInNewContext(fragment("app.js", "function micInputLabel(", "function applyAliceBanner(") + "\nmicInputLabel");
+  assert.equal(label({ backend: "alsa_16ch_48k", channels: 16, sampleRate: 48000, dsp: { active: true, activeMics: 7 } }),
+               "Свой DSP · 7 микр. · 48 кГц");
+});
+
 

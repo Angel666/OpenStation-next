@@ -514,13 +514,11 @@ int main(int argc, char** argv) {
             fputs(duck ? "1\n" : "0\n", f);
             fclose(f);
         }
-        const bool helper_ok = focus_helper_alive();
-        const bool want_udp = duck && !helper_ok;
-        if (music_duck_udp_active.exchange(want_udp) != want_udp) {
+        if (music_duck_udp_active.exchange(duck) != duck) {
             if (is_udp_port_bound(8086)) {
                 json::Value dcmd = json::Value::make_obj();
                 dcmd["cmd"] = json::Value::make_str("music_duck");
-                dcmd["duck"] = json::Value::make_bool(want_udp);
+                dcmd["duck"] = json::Value::make_bool(duck);
                 send_udp_json(8086, dcmd.dump(-1));
             }
         }

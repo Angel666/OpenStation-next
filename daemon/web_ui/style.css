@@ -1315,8 +1315,61 @@ textarea { resize: vertical; line-height: 1.45; }
   transition: width 0.25s ease;
 }
 
+.dsp-mics-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid var(--border);
+}
+.dsp-mic-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.dsp-mic-track {
+  width: 100%;
+  max-width: 16px;
+  height: 46px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.07);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.dsp-mic-fill {
+  width: 100%;
+  height: 4%;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #34d399, #00d4ff);
+  transition: height 0.12s ease;
+}
+.dsp-mic-fill.lb {
+  background: linear-gradient(180deg, #f59e0b, #fb7185);
+}
+.dsp-mic-lbl {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: #94a3b8;
+}
+.dsp-mic-val {
+  font-size: 0.64rem;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.dsp-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
 @media (max-width: 640px) {
   .grid-2-tight, .wiz-checklist, .grid-3-tight { grid-template-columns: 1fr; }
+  .dsp-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tabs { width: 100%; justify-content: center; }
   .player {
     flex-direction: column;

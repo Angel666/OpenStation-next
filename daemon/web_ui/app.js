@@ -501,7 +501,7 @@
     }
 
     if (want("audio") && $("eqPreset")) {
-      payload.audio = {
+      const auPayload = {
         outputRoute: document.querySelector("#audioRoutes .seg.active")?.dataset.route || "auto",
         eqPreset: $("eqPreset").value,
         bassBoost: parseInt($("bassBoost")?.value || "20", 10),
@@ -511,6 +511,23 @@
         startupVolume: Math.max(0, Math.min(100, parseInt($("startupVolume")?.value ?? "2", 10) || 0)),
         startupMaxVolume: Math.max(1, Math.min(100, parseInt($("startupMaxVolume")?.value ?? "30", 10) || 30))
       };
+      if ($("pdmGain")) auPayload.pdmGain = parseInt($("pdmGain").value, 10) || 0;
+      if ($("pdmFilter")) auPayload.pdmFilter = parseInt($("pdmFilter").value, 10) || 0;
+      if ($("aecEnable")) auPayload.aecEnable = $("aecEnable").checked;
+      if ($("primaryMicChannel")) auPayload.primaryMicChannel = parseInt($("primaryMicChannel").value, 10);
+      if ($("loopbackChannel")) auPayload.loopbackChannel = parseInt($("loopbackChannel").value, 10);
+      if ($("dspBeamMode")) auPayload.dspBeamMode = $("dspBeamMode").value || "adaptive";
+      if ($("dspHpfHz")) auPayload.dspHpfHz = parseInt($("dspHpfHz").value, 10) || 0;
+      if ($("dspNsLevel")) {
+        const nsLvl = parseInt($("dspNsLevel").value, 10) || 0;
+        auPayload.dspNsLevel = nsLvl;
+        auPayload.nsEnable = nsLvl > 0;
+      }
+      if ($("dspAecStrength")) auPayload.dspAecStrength = parseInt($("dspAecStrength").value, 10) || 0;
+      if ($("dspAgcEnable")) auPayload.dspAgcEnable = $("dspAgcEnable").checked;
+      if ($("dspAgcTarget")) auPayload.dspAgcTarget = parseInt($("dspAgcTarget").value, 10) || 1800;
+      if ($("dspVoiceClarity")) auPayload.dspVoiceClarity = parseInt($("dspVoiceClarity").value, 10) || 0;
+      payload.audio = auPayload;
     }
 
     if (want("location") && $("locCity")) {
@@ -1083,6 +1100,10 @@
     if (!(engine?.channels > 0)) return "Ожидание аудиовхода";
     const rate = engine.sampleRate ? " · " + (engine.sampleRate / 1000) + " кГц" : "";
     if (backend.endsWith("_vqe")) return "Yandex VQE" + rate;
+    if (engine?.dsp?.active) {
+      const mics = engine.dsp.activeMics || 7;
+      return `Свой DSP · ${mics} микр.${rate}`;
+    }
     return "Запасной вход " + (backend.startsWith("alsa") ? "ALSA" : "AAudio") + rate;
   }
 
@@ -1268,6 +1289,38 @@
       if ($("vuMeterPeak")) {
         $("vuMeterPeak").style.left = `${pct}%`;
       }
+    }
+    const dsp = eng.dsp || {};
+    if ($("badgeDspAecState")) {
+      if (!dsp.active) {
+        $("badgeDspAecState").textContent = "AAudio / ожидание";
+        $("badgeDspAecState").className = "badge";
+      } else if (dsp.aecActive) {
+        $("badgeDspAecState").textContent = `AEC: активен · ${Number(dsp.erleDb || 0).toFixed(1)} дБ`;
+        $("badgeDspAecState").className = "badge ok";
+      } else {
+        $("badgeDspAecState").textContent = "AEC: ожидание";
+        $("badgeDspAecState").className = "badge";
+      }
+    }
+    if ($("dspMetricSnr")) $("dspMetricSnr").textContent = dsp.active ? `${Number(dsp.snrDb || 0).toFixed(1)} дБ` : "-- дБ";
+    if ($("dspMetricErle")) $("dspMetricErle").textContent = dsp.active ? `${Number(dsp.erleDb || 0).toFixed(1)} дБ` : "-- дБ";
+    if ($("dspMetricAgc")) $("dspMetricAgc").textContent = typeof eng.agcGain === "number" ? `×${eng.agcGain.toFixed(1)}` : "--";
+    if ($("dspMetricLag")) $("dspMetricLag").textContent = dsp.active ? `${Number(dsp.beamLagSamples || 0).toFixed(2)}` : "--";
+    if ($("dspMicBars") && Array.isArray(eng.channelRms)) {
+      const lbIdx = typeof cfg.audio?.loopbackChannel === "number"
+        ? cfg.audio.loopbackChannel
+        : (parseInt($("loopbackChannel")?.value ?? "8", 10) || 8);
+      $("dspMicBars").querySelectorAll(".dsp-mic-col").forEach((col) => {
+        const chAttr = col.dataset.ch;
+        const idx = chAttr === "lb" ? lbIdx : parseInt(chAttr, 10);
+        const val = (Number.isFinite(idx) && idx >= 0 && idx < eng.channelRms.length) ? eng.channelRms[idx] : 0;
+        const barPct = val > 0 ? Math.min(100, Math.max(4, Math.round((Math.log10(val + 1) / Math.log10(8000)) * 100))) : 3;
+        const fill = col.querySelector(".dsp-mic-fill");
+        const txt = col.querySelector(".dsp-mic-val");
+        if (fill) fill.style.height = `${barPct}%`;
+        if (txt) txt.textContent = String(Math.round(val));
+      });
     }
     if ($("micDiagHint")) {
       const mixer = au.mixer || {};
@@ -1498,6 +1551,36 @@
         if ($("lblMicSens")) $("lblMicSens").textContent = $("micSensitivity").value + "%";
       }
       if ($("captureMode")) $("captureMode").value = cfg.audio?.captureMode || "aaudio";
+      if ($("dspSettingsPanel") && (cfg.audio?.captureMode || "aaudio") !== "aaudio") {
+        $("dspSettingsPanel").open = true;
+      }
+      if ($("pdmGain")) {
+        $("pdmGain").value = cfg.audio?.pdmGain ?? 2;
+        if ($("lblPdmGain")) $("lblPdmGain").textContent = $("pdmGain").value;
+      }
+      if ($("pdmFilter")) $("pdmFilter").value = String(cfg.audio?.pdmFilter ?? 1);
+      if ($("dspBeamMode")) $("dspBeamMode").value = cfg.audio?.dspBeamMode || "adaptive";
+      if ($("primaryMicChannel")) $("primaryMicChannel").value = String(cfg.audio?.primaryMicChannel ?? -1);
+      if ($("loopbackChannel")) $("loopbackChannel").value = String(cfg.audio?.loopbackChannel ?? 8);
+      if ($("aecEnable")) $("aecEnable").checked = cfg.audio?.aecEnable !== false;
+      if ($("dspAecStrength")) {
+        $("dspAecStrength").value = cfg.audio?.dspAecStrength ?? 65;
+        if ($("lblDspAecStrength")) $("lblDspAecStrength").textContent = $("dspAecStrength").value + "%";
+      }
+      if ($("dspNsLevel")) {
+        $("dspNsLevel").value = cfg.audio?.dspNsLevel ?? 55;
+        if ($("lblDspNsLevel")) $("lblDspNsLevel").textContent = $("dspNsLevel").value + "%";
+      }
+      if ($("dspHpfHz")) $("dspHpfHz").value = String(cfg.audio?.dspHpfHz ?? 95);
+      if ($("dspVoiceClarity")) {
+        $("dspVoiceClarity").value = cfg.audio?.dspVoiceClarity ?? 25;
+        if ($("lblDspVoiceClarity")) $("lblDspVoiceClarity").textContent = $("dspVoiceClarity").value + "%";
+      }
+      if ($("dspAgcEnable")) $("dspAgcEnable").checked = cfg.audio?.dspAgcEnable !== false;
+      if ($("dspAgcTarget")) {
+        $("dspAgcTarget").value = cfg.audio?.dspAgcTarget ?? 1800;
+        if ($("lblDspAgcTarget")) $("lblDspAgcTarget").textContent = $("dspAgcTarget").value;
+      }
       if ($("startupVolume")) $("startupVolume").value = cfg.audio?.startupVolume ?? 2;
       if ($("startupMaxVolume")) $("startupMaxVolume").value = cfg.audio?.startupMaxVolume ?? 30;
       if (Array.isArray(cfg.audio?.eqBands) && cfg.audio.eqBands.length >= 10) {
@@ -1648,7 +1731,10 @@
   function sectionForControlId(id) {
     if (id.startsWith("ring")) return "ledRing";
     if (id.startsWith("scr") || id === "clockStyle" || id === "visualizerStyle" || id === "autoMusicVisualizer") return "ledScreen";
-    if (id === "eqPreset" || id === "bassBoost" || id === "micSensitivity" || id === "captureMode" || id === "startupVolume" || id === "startupMaxVolume") return "audio";
+    if (id === "eqPreset" || id === "bassBoost" || id === "micSensitivity" || id === "captureMode" ||
+        id === "startupVolume" || id === "startupMaxVolume" ||
+        id.startsWith("dsp") || id.startsWith("pdm") ||
+        id === "aecEnable" || id === "primaryMicChannel" || id === "loopbackChannel") return "audio";
     if (id === "locCity" || id === "locWeatherProvider" || id === "locWeatherRefreshMin") return "location";
     if (id.startsWith("act") || id.startsWith("remote") || id.startsWith("rotary")) return "input";
     if (id.startsWith("ast")) return "assistant";
@@ -2076,6 +2162,64 @@
         scheduleConfigPush("audio");
       });
     }
+    [
+      ["pdmGain", "lblPdmGain", ""],
+      ["dspAecStrength", "lblDspAecStrength", "%"],
+      ["dspNsLevel", "lblDspNsLevel", "%"],
+      ["dspVoiceClarity", "lblDspVoiceClarity", "%"],
+      ["dspAgcTarget", "lblDspAgcTarget", ""]
+    ].forEach(([id, lbl, unit]) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener("input", () => {
+        if ($(lbl)) $(lbl).textContent = el.value + unit;
+        scheduleConfigPush("audio");
+      });
+    });
+    let dspWavUrl = null;
+    if ($("btnDspListenWav")) {
+      $("btnDspListenWav").addEventListener("click", async () => {
+        const btn = $("btnDspListenWav");
+        const audioEl = $("dspWavPreview");
+        try {
+          btn.disabled = true;
+          btn.textContent = "Загрузка WAV...";
+          const res = await fetch(`/api/audio/wav?sec=5&t=${Date.now()}`);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          if (dspWavUrl) URL.revokeObjectURL(dspWavUrl);
+          dspWavUrl = URL.createObjectURL(blob);
+          if (audioEl) {
+            audioEl.src = dspWavUrl;
+            audioEl.style.display = "block";
+            audioEl.play().catch(() => {});
+          }
+        } catch (e) {
+          showToast("Не удалось загрузить WAV: " + (e?.message || e), true);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = "Прослушать 5 с (WAV)";
+        }
+      });
+    }
+    if ($("btnDspResetDefaults")) {
+      $("btnDspResetDefaults").addEventListener("click", () => {
+        if ($("pdmGain")) { $("pdmGain").value = 2; if ($("lblPdmGain")) $("lblPdmGain").textContent = "2"; }
+        if ($("pdmFilter")) $("pdmFilter").value = "1";
+        if ($("dspBeamMode")) $("dspBeamMode").value = "adaptive";
+        if ($("primaryMicChannel")) $("primaryMicChannel").value = "-1";
+        if ($("loopbackChannel")) $("loopbackChannel").value = "8";
+        if ($("aecEnable")) $("aecEnable").checked = true;
+        if ($("dspAecStrength")) { $("dspAecStrength").value = 65; if ($("lblDspAecStrength")) $("lblDspAecStrength").textContent = "65%"; }
+        if ($("dspNsLevel")) { $("dspNsLevel").value = 55; if ($("lblDspNsLevel")) $("lblDspNsLevel").textContent = "55%"; }
+        if ($("dspHpfHz")) $("dspHpfHz").value = "95";
+        if ($("dspVoiceClarity")) { $("dspVoiceClarity").value = 25; if ($("lblDspVoiceClarity")) $("lblDspVoiceClarity").textContent = "25%"; }
+        if ($("dspAgcEnable")) $("dspAgcEnable").checked = true;
+        if ($("dspAgcTarget")) { $("dspAgcTarget").value = 1800; if ($("lblDspAgcTarget")) $("lblDspAgcTarget").textContent = "1800"; }
+        scheduleConfigPush("audio");
+        showToast("Параметры DSP сброшены к рекомендуемым");
+      });
+    }
     if ($("astKwsThreshold")) {
       $("astKwsThreshold").addEventListener("input", () => {
         const thr = parseFloat($("astKwsThreshold").value);
@@ -2090,7 +2234,8 @@
     "ringColor", "ringSecColor", "ringAutoBrightness",
     "scrFace", "scrBackground", "scrGlitches", "scrEmotions", "scrEffects",
     "scrMode", "scrText", "scrColor", "scrAutoBri", "scrSleepClock", "scrTimerCountdown", "clockStyle", "visualizerStyle", "autoMusicVisualizer",
-    "eqPreset", "captureMode", "startupVolume", "startupMaxVolume", "actShort", "actLong", "remoteShort", "remoteLong", "remoteDouble",
+    "eqPreset", "captureMode", "pdmFilter", "dspBeamMode", "primaryMicChannel", "loopbackChannel", "aecEnable", "dspHpfHz", "dspAgcEnable",
+    "startupVolume", "startupMaxVolume", "actShort", "actLong", "remoteShort", "remoteLong", "remoteDouble",
     "remoteLeftLong", "remoteRightLong", "remoteBackLong", "remotePlayDouble",
     "rotaryInvert", "rotaryStep", "locCity", "locWeatherProvider", "locWeatherRefreshMin",
     "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astLocalReplyVoice", "astLiveCommandReply", "astPcAddress", "astPcModel", "astVoice", "astModel",

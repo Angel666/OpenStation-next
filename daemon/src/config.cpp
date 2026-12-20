@@ -255,6 +255,14 @@ void DaemonConfig::sanitize_and_validate() {
     }
     audio.primary_mic_channel = std::clamp(audio.primary_mic_channel, -1, 15);
     audio.loopback_channel = std::clamp(audio.loopback_channel, 0, 15);
+    if (!is_one_of(audio.dsp_beam_mode, {"adaptive", "omni", "single"})) {
+        audio.dsp_beam_mode = "adaptive";
+    }
+    audio.dsp_hpf_hz = (audio.dsp_hpf_hz <= 0) ? 0 : std::clamp(audio.dsp_hpf_hz, 40, 200);
+    audio.dsp_ns_level = std::clamp(audio.dsp_ns_level, 0, 100);
+    audio.dsp_aec_strength = std::clamp(audio.dsp_aec_strength, 0, 100);
+    audio.dsp_agc_target = std::clamp(audio.dsp_agc_target, 800, 4000);
+    audio.dsp_voice_clarity = std::clamp(audio.dsp_voice_clarity, 0, 100);
 
     auto norm_action = [](std::string& v, const char* def, bool allow_wyoming, bool allow_ptt) {
         if (is_one_of(v, {"assistant", "play_pause", "next", "prev", "mic_mute",
@@ -491,6 +499,13 @@ json::Value DaemonConfig::to_json() const {
     au["captureMode"] = Value::make_str(audio.capture_mode);
     au["primaryMicChannel"] = Value::make_int(audio.primary_mic_channel);
     au["loopbackChannel"] = Value::make_int(audio.loopback_channel);
+    au["dspBeamMode"] = Value::make_str(audio.dsp_beam_mode);
+    au["dspHpfHz"] = Value::make_int(audio.dsp_hpf_hz);
+    au["dspNsLevel"] = Value::make_int(audio.dsp_ns_level);
+    au["dspAecStrength"] = Value::make_int(audio.dsp_aec_strength);
+    au["dspAgcEnable"] = Value::make_bool(audio.dsp_agc_enable);
+    au["dspAgcTarget"] = Value::make_int(audio.dsp_agc_target);
+    au["dspVoiceClarity"] = Value::make_int(audio.dsp_voice_clarity);
     root["audio"] = std::move(au);
 
     Value loc = Value::make_obj();
@@ -736,6 +751,13 @@ void DaemonConfig::from_json(const json::Value& v) {
             }
         }
         if (auto* x = au->get("loopbackChannel"); x && x->is_num()) audio.loopback_channel = x->as_int();
+        if (auto* x = au->get("dspBeamMode"); x && x->is_str()) audio.dsp_beam_mode = x->as_str();
+        if (auto* x = au->get("dspHpfHz"); x && x->is_num()) audio.dsp_hpf_hz = x->as_int();
+        if (auto* x = au->get("dspNsLevel"); x && x->is_num()) audio.dsp_ns_level = x->as_int();
+        if (auto* x = au->get("dspAecStrength"); x && x->is_num()) audio.dsp_aec_strength = x->as_int();
+        if (auto* x = au->get("dspAgcEnable"); x && x->is_bool()) audio.dsp_agc_enable = x->as_bool();
+        if (auto* x = au->get("dspAgcTarget"); x && x->is_num()) audio.dsp_agc_target = x->as_int();
+        if (auto* x = au->get("dspVoiceClarity"); x && x->is_num()) audio.dsp_voice_clarity = x->as_int();
     }
 
     if (auto* loc = v.get("location"); loc && loc->is_obj()) {

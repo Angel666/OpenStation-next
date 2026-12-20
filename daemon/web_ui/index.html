@@ -727,12 +727,145 @@
             <div class="form-row">
               <label for="captureMode">Режим захвата микрофона</label>
               <select id="captureMode">
-                <option value="aaudio">Авто / AAudio VQE (по умолчанию)</option>
-                <option value="alsa_16ch">ALSA 16ch + AEC (прямой захват)</option>
-                <option value="alsa_pcm1">ALSA 16ch (принудительно pcmC0D1c)</option>
+                <option value="aaudio">Авто / AAudio VQE (штатный DSP)</option>
+                <option value="alsa_16ch">Свой DSP 16ch + AEC (ALSA)</option>
+                <option value="alsa_pcm1">Свой DSP 16ch (принудительно pcmC0D1c)</option>
               </select>
-              <div class="hint">При тишине или зависании VQE «Авто» сам переключится на живой ALSA PDM (`D1c`).</div>
+              <div class="hint">«Свой DSP 16ch» включает собственный 7-микр. TDOA beamforming, NLMS эхоподавление и STFT шумодав без AAudio VQE.</div>
             </div>
+
+            <details class="adv-details" id="dspSettingsPanel" style="margin-bottom:14px;">
+              <summary>Инженерный DSP 16ch (ALSA микрофоны и эхоподавление)</summary>
+              <div class="adv-details-body">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                  <span style="font-size:0.82rem; font-weight:600; color:#cbd5e1;">Уровни каналов (7 микр. + Loopback)</span>
+                  <span class="badge" id="badgeDspAecState">AEC: ожидание</span>
+                </div>
+                <div class="dsp-mics-grid" id="dspMicBars">
+                  <div class="dsp-mic-col" data-ch="0"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M0</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="1"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M1</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="2"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M2</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="3"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M3</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="4"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M4</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="5"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M5</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="6"><div class="dsp-mic-track"><div class="dsp-mic-fill"></div></div><span class="dsp-mic-lbl">M6</span><span class="dsp-mic-val">0</span></div>
+                  <div class="dsp-mic-col" data-ch="lb"><div class="dsp-mic-track"><div class="dsp-mic-fill lb"></div></div><span class="dsp-mic-lbl">LB</span><span class="dsp-mic-val">0</span></div>
+                </div>
+                <div class="dsp-metrics-grid" style="margin-top:8px;">
+                  <div class="metric-pill"><span class="metric-title">SNR</span><span class="metric-val" id="dspMetricSnr">-- дБ</span></div>
+                  <div class="metric-pill"><span class="metric-title">ERLE (AEC)</span><span class="metric-val" id="dspMetricErle">-- дБ</span></div>
+                  <div class="metric-pill"><span class="metric-title">AGC Gain</span><span class="metric-val" id="dspMetricAgc">×1.0</span></div>
+                  <div class="metric-pill"><span class="metric-title">TDOA сдвиг</span><span class="metric-val" id="dspMetricLag">0.00</span></div>
+                </div>
+
+                <hr class="adv-divider" />
+
+                <div class="grid-2-tight">
+                  <div class="form-row">
+                    <label for="dspBeamMode">Направленность (Beamforming)</label>
+                    <select id="dspBeamMode">
+                      <option value="adaptive">Адаптивный TDOA (7 микр.)</option>
+                      <option value="omni">Всенаправленный (7 микр.)</option>
+                      <option value="single">Один микрофон</option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label for="primaryMicChannel">Выбор микрофона</label>
+                    <select id="primaryMicChannel">
+                      <option value="-1">Авто (массив 7 микр.)</option>
+                      <option value="0">Канал M0</option>
+                      <option value="1">Канал M1</option>
+                      <option value="2">Канал M2</option>
+                      <option value="3">Канал M3</option>
+                      <option value="4">Канал M4</option>
+                      <option value="5">Канал M5</option>
+                      <option value="6">Канал M6</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-2-tight">
+                  <div class="form-row">
+                    <label for="pdmGain">PDM усиление (ALSA) <span id="lblPdmGain">2</span></label>
+                    <input type="range" id="pdmGain" min="0" max="8" step="1" value="2" />
+                    <div class="hint">2 = стандарт (~+6 дБ на шаг; меняет ALSA-миксер).</div>
+                  </div>
+                  <div class="form-row">
+                    <label for="pdmFilter">PDM фильтр децимации</label>
+                    <select id="pdmFilter">
+                      <option value="0">0 — Мин. задержка</option>
+                      <option value="1">1 — Стандарт (рекоменд.)</option>
+                      <option value="2">2 — Плавный спад</option>
+                      <option value="3">3 — Узкополосный</option>
+                      <option value="4">4 — Максимальный</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="grid-2-tight">
+                  <div class="form-row">
+                    <label for="dspHpfHz">Фильтр ВЧ (срез гула)</label>
+                    <select id="dspHpfHz">
+                      <option value="0">Выключен (0 Гц)</option>
+                      <option value="75">75 Гц (мягкий)</option>
+                      <option value="95">95 Гц (рекоменд.)</option>
+                      <option value="130">130 Гц (агрессивный)</option>
+                    </select>
+                  </div>
+                  <div class="form-row">
+                    <label for="loopbackChannel">Канал Loopback (AEC ref)</label>
+                    <select id="loopbackChannel">
+                      <option value="8">Ch 8–9 (стандарт)</option>
+                      <option value="10">Ch 10–11</option>
+                      <option value="6">Ch 6 (моно)</option>
+                      <option value="7">Ch 7 (моно)</option>
+                      <option value="12">Ch 12–13</option>
+                      <option value="14">Ch 14–15</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row toggle-row">
+                  <div>
+                    <label for="aecEnable">Эхоподавление AEC (NLMS + AES)</label>
+                    <div class="hint">Подавляет звук колонки для уверенного перебивания (barge-in).</div>
+                  </div>
+                  <input type="checkbox" id="aecEnable" checked />
+                </div>
+
+                <div class="form-row">
+                  <label for="dspAecStrength">Подавление остаточного эха (AES) <span id="lblDspAecStrength">65%</span></label>
+                  <input type="range" id="dspAecStrength" min="0" max="100" step="5" value="65" />
+                </div>
+
+                <div class="form-row">
+                  <label for="dspNsLevel">Спектральный шумодав (STFT Wiener) <span id="lblDspNsLevel">55%</span></label>
+                  <input type="range" id="dspNsLevel" min="0" max="100" step="5" value="55" />
+                </div>
+
+                <div class="form-row">
+                  <label for="dspVoiceClarity">Чёткость речи (High-Shelf ~1.7 кГц) <span id="lblDspVoiceClarity">25%</span></label>
+                  <input type="range" id="dspVoiceClarity" min="0" max="100" step="5" value="25" />
+                </div>
+
+                <div class="grid-2-tight">
+                  <div class="form-row toggle-row">
+                    <label for="dspAgcEnable">Дальний AGC</label>
+                    <input type="checkbox" id="dspAgcEnable" checked />
+                  </div>
+                  <div class="form-row">
+                    <label for="dspAgcTarget">Целевой уровень AGC <span id="lblDspAgcTarget">1800</span></label>
+                    <input type="range" id="dspAgcTarget" min="800" max="4000" step="100" value="1800" />
+                  </div>
+                </div>
+
+                <div class="btn-row" style="margin-top:8px;">
+                  <button class="btn btn-sm btn-accent" id="btnDspListenWav" type="button">Прослушать 5 с (WAV)</button>
+                  <button class="btn btn-sm" id="btnDspResetDefaults" type="button">Сброс DSP по умолчанию</button>
+                </div>
+                <audio id="dspWavPreview" controls style="display:none; width:100%; margin-top:8px; height:36px;"></audio>
+              </div>
+            </details>
 
             <div class="form-row">
               <label>Местоположение и погода</label>

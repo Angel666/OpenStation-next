@@ -90,6 +90,22 @@
    - **Политика захвата речи и диктовки (`assistant_manager.cpp`, `dictation_manager.cpp`, `live_turn_policy.hpp`, `local_commands.hpp`):** добавлена ветка `offline_mode` в `decide_local_capture_end` (завершение по VAD-тишине 600 мс после ≥ 750 мс и ранний `quiet_wake_cmd`), в `DictationManager` — корректный прогресс по `last_voice_ms_` для не-стримингового ASR, в `route_turn` — обрезка wake-префикса и при `Manual`-триггере, в `is_terminal_local_intent` добавлен `QuickCommand::Stop`, а в `get_status_json` передаётся реальный `wakeWord.engine` (`openwakeword` / `kws` / `stock`).
    - **Сборка, тесты и деплой (`CMakeLists.txt`, `open_wake_word_test.cpp`, `live_turn_policy_test.cpp`, `local_commands_test.cpp`, `deploy.ps1`, `build_service_images.ps1`):** добавлен `open_wake_word_test`, обновлены тесты политик и локальных команд (все 6 тест-бинарей прогнаны на `192.168.1.134:5555`), а в `deploy.ps1` / `build_service_images.ps1` добавлена раскатка моделей `openwakeword` и `zipformer-ru` (проверено на живом демоне `openstationd`: `VmRSS ~174.6 MB`).
    - **Зафиксированная модель Gemini Live:** осознанно оставлена `gemini-3.8-live` (проверены отличия `gemini-4-live` и `gemini-live-1` по TTFA, `inputAudioTranscription`, `thinkingLevel`/`NON_BLOCKING` и биллингу Google AI Pro).
+8. **Собственный многомикрофонный DSP-тракт на базе `alsa_16ch` и панель настройки в Web UI (`alsa_dsp.hpp`, `aec_filter.hpp`, `audio_engine.cpp`, `config.hpp/.cpp`, `web_ui/*`, `alsa_dsp_test.cpp`):**
+   - **DSP-пайплайн (`AlsaDspPipeline` в `alsa_dsp.hpp`):**
+     - `PolyphaseDecimator3`: 36-отводный Blackman-sinc FIR-дециматор `48 → 16 кГц` с AArch64 NEON FMA по 7 микрофонам + loopback reference (подавление алиасинга ~77.5 дБ);
+     - `DspHighPass`: настраиваемый 2-каскадный ВЧ-фильтр (`0` / `75` / `95` / `130` Гц) до AEC-гейта, защищающий от ложного включения AEC на низкочастотном фоне loopback;
+     - 7-канальный NEON NLMS AEC (`aec_filter.hpp` с параметром `aes_strength`) перед формированием луча, плюс передача `effective_vqe_input = true` в `AssistantManager` для работы перебивания (barge-in) в режиме `alsa_16ch`;
+     - `MultiMicBeamformer`: режимы `adaptive` (TDOA Delay-and-Sum `[-4..+4]` сэмпла @ `0.5` сэмпла + взвешивание по дисперсии шума и подавление неисправных каналов), `omni` и `single`;
+     - `SpectralNs16k`: 256-точечный Root-Hann WOLA STFT шумодав Винера (`g_min = 0.08^depth`, симметричное отслеживание шумовой PSD, задержка 256 сэмплов) + `VoiceClarityShelf` (~1.7 кГц) + дальний AGC с мягким лимитером.
+   - **Конфигурация, телеметрия и Web UI:** в `AudioConfig` добавлены `dspBeamMode`, `dspHpfHz`, `dspNsLevel`, `dspAecStrength`, `dspAgcEnable`, `dspAgcTarget`, `dspVoiceClarity`; в `/api/status` экспортируется `audio.engine.dsp` (ERLE, SNR, TDOA lag, NS gain, refRms, activeMics); в Web UI добавлена секция `Инженерный DSP 16ch` с живыми индикаторами `M0..M6 + LB`, ползунками без разрыва захвата и прослушиванием 5с WAV (`/api/audio/wav?sec=5`).
+   - **Проверки:** добавлен `alsa_dsp_test` (пройдены все 5 ARM64 тестов на `192.168.1.134:5555`, а также 16/16 Web UI тестов `web_controls_test.js` и живая работа `alsa_16ch_48k` на станции с `openwakeword` + `zipformer-ru`).
+9. **Автоматическое приглушение фонового аудио/видео на 80% во время ответа ассистента (`main.cpp`, `StationAudioService.kt`):**
+   - **Демон (`daemon/src/main.cpp`):** снято условие `duck && !helper_ok`, которое ранее при запущенном `FocusHelper` блокировало отправку UDP-сообщения `music_duck` на порт 8086 лаунчера. Теперь событие `{"cmd":"music_duck","duck":duck}` безусловно передаётся в `StationAudioService` при активности фокусных состояний (`Listening`, `Thinking`, `Speaking`).
+   - **Лаунчер (`StationAudioService.kt`):**
+     - Внутренние плееры (`YandexMusicPlayer`, `RadioPlayer`) продолжают приглушаться через `setDuck(duck)` до 16% громкости.
+     - Добавлен метод `setSystemMediaDucking(duck: Boolean)`, который при `duck = true` запоминает текущую системную громкость `STREAM_MUSIC` и временно снижает её на **80%** (до 20% от текущего значения), охватывая любые сторонние медиаприложения (SmartTube, YouTube, VK Video, онлайн-кинотеатры, браузеры).
+     - При `duck = false` системная громкость `STREAM_MUSIC` автоматически возвращается к исходному значению.
+     - Проверено и протестировано на живом устройстве `192.168.1.134:5555`.
 
 ---
 

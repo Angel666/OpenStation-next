@@ -128,6 +128,10 @@ class StationAudioService : Service() {
     private var lastRemoteVolCmdMs = 0L
     @Volatile
     private var initialMusicPushed = false
+    @Volatile
+    private var originalMusicVolume: Int = -1
+    @Volatile
+    private var isSystemDucked: Boolean = false
     private lateinit var audioManager: AudioManager
     private val panel by lazy { PanelBridge(this) }
     private val localSpeech by lazy { LocalSpeech(this) }
@@ -225,6 +229,34 @@ class StationAudioService : Service() {
             val muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
             ensureSystemStreamMatchesMusic(cur, maxV, muted)
         } catch (_: Throwable) {}
+    }
+
+    @Synchronized
+    private fun setSystemMediaDucking(duck: Boolean) {
+        if (duck == isSystemDucked) return
+        try {
+            val maxV = max(1, audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (duck) {
+                if (cur > 0) {
+                    originalMusicVolume = cur
+                    val targetDucked = (cur * 0.2f).toInt().coerceIn(1, cur)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetDucked, 0)
+                    isSystemDucked = true
+                    Log.i(TAG, "Ducked system STREAM_MUSIC from $cur to $targetDucked (max $maxV)")
+                }
+            } else {
+                if (isSystemDucked && originalMusicVolume >= 0) {
+                    val restoreVol = originalMusicVolume.coerceIn(0, maxV)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restoreVol, 0)
+                    Log.i(TAG, "Restored system STREAM_MUSIC from ducked back to $restoreVol")
+                }
+                isSystemDucked = false
+                originalMusicVolume = -1
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to apply system media ducking ($duck): ${e.message}")
+        }
     }
 
     private fun applyStreamVolumeUniform(targetIdx: Int, maxV: Int, flags: Int, unmuteIfPositive: Boolean = true) {
@@ -1017,6 +1049,7 @@ class StationAudioService : Service() {
                     val duck = obj.optBoolean("duck", false)
                     musicPlayer.setDuck(duck)
                     radioPlayer.setDuck(duck)
+                    setSystemMediaDucking(duck)
                 }
                 "music_action" -> {
                     val act = obj.optString("action", "")
