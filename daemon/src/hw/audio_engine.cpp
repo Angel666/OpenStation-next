@@ -127,6 +127,8 @@ struct AAudioApi {
     void (*builder_setSharingMode)(AAudioStreamBuilder*, aaudio_sharing_mode_t) = nullptr;
     void (*builder_setPerformanceMode)(AAudioStreamBuilder*, aaudio_performance_mode_t) = nullptr;
     void (*builder_setInputPreset)(AAudioStreamBuilder*, aaudio_input_preset_t) = nullptr;
+    void (*builder_setUsage)(AAudioStreamBuilder*, int32_t) = nullptr;
+    void (*builder_setContentType)(AAudioStreamBuilder*, int32_t) = nullptr;
     aaudio_result_t (*builder_openStream)(AAudioStreamBuilder*, AAudioStream**) = nullptr;
     aaudio_result_t (*stream_close)(AAudioStream*) = nullptr;
     aaudio_result_t (*stream_requestStart)(AAudioStream*) = nullptr;
@@ -172,6 +174,8 @@ struct AAudioApi {
             load_sym(stream_getChannelCount, "AAudioStream_getChannelCount") &&
             load_sym(stream_getFormat, "AAudioStream_getFormat");
         load_sym(builder_setInputPreset, "AAudioStreamBuilder_setInputPreset", false);
+        load_sym(builder_setUsage, "AAudioStreamBuilder_setUsage", false);
+        load_sym(builder_setContentType, "AAudioStreamBuilder_setContentType", false);
         load_sym(convertResultToText, "AAudio_convertResultToText", false);
         return ok;
     }
@@ -2279,6 +2283,8 @@ void AudioEngine::playback_loop() {
         g_aa.builder_setFormat(b, AAUDIO_FORMAT_PCM_I16);
         g_aa.builder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
         g_aa.builder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_NONE);
+        if (g_aa.builder_setUsage) g_aa.builder_setUsage(b, 11);          // AAUDIO_USAGE_ASSISTANT
+        if (g_aa.builder_setContentType) g_aa.builder_setContentType(b, 1); // AAUDIO_CONTENT_TYPE_SPEECH
 
         AAudioStream* out_s = nullptr;
         aaudio_result_t r = g_aa.builder_openStream(b, &out_s);
