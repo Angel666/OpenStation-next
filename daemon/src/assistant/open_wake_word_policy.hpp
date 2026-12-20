@@ -25,20 +25,21 @@ constexpr size_t kOwwEmbWindowFrames = 16;
 inline float effective_oww_threshold(float configured_threshold,
                                      int mic_sensitivity,
                                      bool strict_mode) {
-    const float base = std::isfinite(configured_threshold) ? configured_threshold : 0.30f;
-    float eff = (base <= 0.60f) ? (base + 0.15f) : base;
+    const float base = std::isfinite(configured_threshold) ? configured_threshold : 0.35f;
+    float eff = (base <= 0.60f) ? (base + 0.28f) : base;
     const float sens = static_cast<float>(std::clamp(mic_sensitivity, 10, 100));
     if (sens < 75.0f) {
-        eff += ((75.0f - sens) / 65.0f) * 0.10f;
+        eff += ((75.0f - sens) / 65.0f) * 0.08f;
     }
     if (strict_mode) {
         eff += 0.08f;
     }
-    return std::clamp(eff, 0.25f, 0.92f);
+    return std::clamp(eff, 0.45f, 0.92f);
 }
 
-// Requires two consecutive frames >= eff_thr (or a high-confidence quiet single-frame spike
-// >= min(0.92, eff_thr + 0.30)) so transient clicks never false-trigger while fast speech stays snappy.
+// Requires at least 3 consecutive frames >= eff_thr in idle mode (240 ms continuous utterance)
+// or 4 consecutive frames in strict mode (320 ms during playback/TTS). Single-frame and double-frame
+// short acoustic spikes in general conversation are rejected.
 struct OwwTriggerGate {
     int consec_hits = 0;
 
@@ -55,8 +56,8 @@ struct OwwTriggerGate {
             consec_hits = 0;
             return false;
         }
-        const float spike_thr = std::min(0.92f, eff_thr + 0.30f);
-        if (consec_hits >= 2 || (!strict_mode && score >= spike_thr)) {
+        const int required_hits = strict_mode ? 4 : 3;
+        if (consec_hits >= required_hits) {
             consec_hits = 0;
             return true;
         }
