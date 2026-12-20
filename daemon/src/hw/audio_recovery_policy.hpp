@@ -166,7 +166,7 @@ struct CaptureReadGuard {
         return 0;
     }
 
-    bool can_restart() { return ++recoveries <= 3; }
+    bool can_restart() { return ++recoveries <= 8; }
 };
 
 inline const char* capture_error_code(int err) {

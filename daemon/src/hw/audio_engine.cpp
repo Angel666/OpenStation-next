@@ -1244,7 +1244,8 @@ bool AudioEngine::run_alsa_capture_session(int retry_after_seconds, int* out_err
         const int err = reads.inspect(xfer.result, rc < 0 ? errno : 0, period);
         if (err == EINTR) continue;
         if (err != 0) {
-            if ((err == EPIPE || err == ESTRPIPE) && reads.can_restart()) {
+            const bool inline_recoverable = (err == EPIPE || err == ESTRPIPE || err == EIO || err == EBUSY || err == EAGAIN);
+            if (inline_recoverable && reads.can_restart()) {
                 if (err == ESTRPIPE && ioctl(fd, SNDRV_PCM_IOCTL_RESUME) == 0) continue;
                 if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) == 0 && ioctl(fd, SNDRV_PCM_IOCTL_START) == 0) continue;
                 read_error = errno;
@@ -1370,7 +1371,7 @@ void AudioEngine::capture_loop() {
                 trigger_hal_recovery_if_needed(classify_capture_errno(alsa_err));
             }
             if (running_.load() && capture_enabled_.load() && !reopen_capture_.load() && !alsa_ok) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
             continue;
         }
