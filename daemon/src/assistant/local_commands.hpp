@@ -57,7 +57,7 @@ inline std::string_view strip_wake_prefix(std::string_view s,
     const bool is_alisa = (name == "алиса" || name == "alisa");
     const bool is_yandex = (name == "яндекс" || name == "yandex");
     if (is_alisa) {
-        for (std::string_view var : {"а лиса", "лиса", "алис", "иса", "алисы", "алису"}) {
+        for (std::string_view var : {"а лиса", "лиса", "алис", "иса"}) {
             auto rest = strip_exact_prefix(s, var);
             if (rest.data() != s.data() || rest.size() != s.size()) return rest;
         }

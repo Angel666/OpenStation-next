@@ -1207,15 +1207,11 @@ bool AssistantManager::start_session_internal(TriggerSource src,
     int64_t initial_chime_ms = 0;
     const int64_t wake_trigger_ms = steady_now_ms();
     if (src != TriggerSource::Text && interrupted_session == 0 && c.chime_enabled && cb_.play_wake_chime) {
-        const bool alarm_ringing = cb_.is_alarm_ringing && cb_.is_alarm_ringing();
-        const int64_t wait_ms = (src == TriggerSource::WakeWord && !alarm_ringing)
-            ? wake_chime_wait_ms(wake_trigger_ms, last_speech_ms_.load())
-            : 0;
-        if (wait_ms <= 0) {
+        if (src == TriggerSource::WakeWord) {
+            pending_wake_chime = true;
+        } else {
             cb_.play_wake_chime();
             initial_chime_ms = wake_trigger_ms;
-        } else {
-            pending_wake_chime = true;
         }
     }
 
@@ -2244,6 +2240,21 @@ std::string AssistantManager::capture_local(TriggerSource src,
                 if (partial != last_partial) {
                     last_partial = partial;
                     if (!partial.empty()) last_text_change_ms = now;
+                    if (wake_src && is_alisa_name(wake_name)) {
+                        for (auto decl : {"алисе", "алису", "алисы", "алисой", "алисою"}) {
+                            if (last_partial.rfind(decl, 0) == 0) {
+                                if (last_partial.size() == std::strlen(decl) ||
+                                    last_partial[std::strlen(decl)] == ' ' ||
+                                    last_partial[std::strlen(decl)] == ',' ||
+                                    last_partial[std::strlen(decl)] == '.') {
+                                    LOGI("Assistant", "Aborted wake turn with declined name case in ASR partial: '%s'", last_partial.c_str());
+                                    pending_wake_chime = false;
+                                    session_abort_.store(true);
+                                    return {};
+                                }
+                            }
+                        }
+                    }
                     const std::string_view cmd_view = wake_src
                         ? local_voice::strip_wake_prefix(last_partial, wake_name, true)
                         : std::string_view(last_partial);
@@ -2380,6 +2391,23 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                     text=raw_text;
                     if ((src == TriggerSource::WakeWord || src == TriggerSource::Manual) && !text.empty()) {
                         const auto lower_cap = utf8_to_lower_ru(text);
+                        if (is_alisa_name(cfg.name) && src == TriggerSource::WakeWord) {
+                            auto starts_declined = [](std::string_view s) {
+                                for (auto decl : {"алисе", "алису", "алисы", "алисой", "алисою"}) {
+                                    if (s.rfind(decl, 0) == 0) {
+                                        if (s.size() == std::strlen(decl) || s[std::strlen(decl)] == ' ' || s[std::strlen(decl)] == ',' || s[std::strlen(decl)] == '.') {
+                                            return true;
+                                        }
+                                    }
+                                }
+                                return false;
+                            };
+                            if (starts_declined(lower_cap)) {
+                                LOGI("Assistant", "Ignored wake turn with declined name case: '%s'", lower_cap.c_str());
+                                text.clear();
+                                return true;
+                            }
+                        }
                         const auto cmd_lower = strip_wake_prefix(lower_cap, name, src == TriggerSource::WakeWord);
                         if (cmd_lower.empty()) {
                             text.clear();
