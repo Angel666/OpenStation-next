@@ -128,8 +128,7 @@ class StationAudioService : Service() {
     private var lastRemoteVolCmdMs = 0L
     @Volatile
     private var initialMusicPushed = false
-    @Volatile
-    private var pausedExternalMediaForDuck = false
+    private var assistantDuckFocusRequest: AudioFocusRequest? = null
     private lateinit var audioManager: AudioManager
     private val panel by lazy { PanelBridge(this) }
     private val localSpeech by lazy { LocalSpeech(this) }
@@ -236,21 +235,20 @@ class StationAudioService : Service() {
         radioPlayer.setDuck(duck)
         try {
             if (duck) {
-                val isInternalPlaying = musicPlayer.getSnapshot().playing || radioPlayer.getSnapshot().playing
-                if (!isInternalPlaying && audioManager.isMusicActive) {
-                    val now = SystemClock.uptimeMillis()
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE, 0))
-                    pausedExternalMediaForDuck = true
-                    Log.i(TAG, "Ducked external media via KEYCODE_MEDIA_PAUSE")
+                if (assistantDuckFocusRequest == null) {
+                    val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                        .setOnAudioFocusChangeListener { }
+                        .build()
+                    if (audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                        assistantDuckFocusRequest = req
+                        Log.i(TAG, "Ducked external audio via AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK")
+                    }
                 }
             } else {
-                if (pausedExternalMediaForDuck) {
-                    pausedExternalMediaForDuck = false
-                    val now = SystemClock.uptimeMillis()
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
-                    audioManager.dispatchMediaKeyEvent(KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0))
-                    Log.i(TAG, "Restored external media via KEYCODE_MEDIA_PLAY")
+                assistantDuckFocusRequest?.let { req ->
+                    audioManager.abandonAudioFocusRequest(req)
+                    assistantDuckFocusRequest = null
+                    Log.i(TAG, "Restored audio focus from ducking")
                 }
             }
         } catch (e: Exception) {
