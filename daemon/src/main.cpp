@@ -7926,12 +7926,21 @@ fi
             return true;
         }
         if(op=="say"){
+            const std::string text = step.get("text") ? step.get("text")->as_str() : "";
+            if (text.empty()) return false;
+            bool gemini_active = false;
             {
                 std::lock_guard<std::mutex> lk(cfg_mu);
-                if(!cfg.assistant.enabled||cfg.assistant.mode!="gemini")return false;
+                gemini_active = cfg.assistant.enabled &&
+                                cfg.assistant.mode == "gemini" &&
+                                !cfg.assistant.gemini_api_key.empty() &&
+                                (cfg.assistant.routing == "hybrid" || cfg.assistant.routing == "live");
             }
-            if(steady_ms_now()>=speech_ready_until.load())return false;
-            return assistant.announce_text(step.get("text")->as_str(),"home");
+            if (gemini_active) {
+                return assistant.announce_text(text, "home");
+            }
+            leds.trigger_screen_text(text, 60, 225, 230, 5000);
+            return true;
         }
         if(target.rfind("zb:",0)==0){
             const auto id=target.substr(3);

@@ -2366,7 +2366,7 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
     };
     const bool service = announcement || style!=SessionStyle::Normal;
     const bool gemini = !cfg.gemini_api_key.empty() && (cfg.routing=="hybrid" || cfg.routing=="live");
-    if (gemini && style!=SessionStyle::Home && (cfg.routing=="live" || service)) {
+    if (gemini && (cfg.routing=="live" || service)) {
         route("live");
         return false;
     }
