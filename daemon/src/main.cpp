@@ -3008,6 +3008,14 @@ int main(int argc, char** argv) {
                             vst == VoiceVisualState::Thinking ||
                             vst == VoiceVisualState::Speaking);
         set_music_duck(should_duck);
+        if (vst == VoiceVisualState::Speaking || vst == VoiceVisualState::Listening) {
+            int cur_v = volume_osd_pct.load();
+            int speech_v = std::clamp(cur_v + 10, 5, 100);
+            apply_curve_unlocked(speech_v, false, false, false);
+        } else if (vst == VoiceVisualState::Idle) {
+            int cur_v = volume_osd_pct.load();
+            apply_curve_unlocked(cur_v, false, false, false);
+        }
     };
     acb.show_screen_text = [&](const std::string& txt, uint8_t r, uint8_t g, uint8_t b, int dur) {
         leds.trigger_screen_text(txt, r, g, b, dur);

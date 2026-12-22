@@ -265,7 +265,7 @@ class RadioPlayer(
     }
 
     private fun currentGainLocked(): Float =
-        (if (assistantDucked) 0.16f else 1.0f) * (if (focusDucked) 0.25f else 1.0f)
+        (if (assistantDucked) 0.45f else 1.0f) * (if (focusDucked) 0.25f else 1.0f)
 
     private fun applyVolumeLocked() {
         if (!hasExoPlayer) return
