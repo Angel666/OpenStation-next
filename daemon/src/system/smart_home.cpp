@@ -5,6 +5,7 @@
 #include <ctime>
 #include <fstream>
 #include <set>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace openstation::home {
@@ -77,9 +78,17 @@ bool write_atomic(const string& path,const string& s) {
     const auto tmp=path+".tmp";
     FILE* f=fopen(tmp.c_str(),"wb");
     if(!f)return false;
+#ifndef _WIN32
+    (void)::fchmod(fileno(f), 0666);
+#endif
     bool ok=fwrite(s.data(),1,s.size(),f)==s.size() && fflush(f)==0 && fsync(fileno(f))==0;
     if(fclose(f)!=0)ok=false;
-    if(ok && rename(tmp.c_str(),path.c_str())==0)return true;
+    if(ok && rename(tmp.c_str(),path.c_str())==0) {
+#ifndef _WIN32
+        (void)::chmod(path.c_str(), 0666);
+#endif
+        return true;
+    }
     unlink(tmp.c_str());
     return false;
 }
@@ -169,6 +178,10 @@ std::vector<Measurement> from_ha(const V& entities,int64_t now){
 }
 
 Engine::Engine(string dir):rules_path_(dir+"/home_rules.json"),history_path_(dir+"/home_history.json") {
+#ifndef _WIN32
+    (void)::chmod(rules_path_.c_str(), 0666);
+    (void)::chmod(history_path_.c_str(), 0666);
+#endif
     settings_["rev"]=V::make_int(0);
     settings_["ha"]=V::make_bool(false);
     settings_["rules"]=V::make_arr();

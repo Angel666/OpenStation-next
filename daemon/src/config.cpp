@@ -1011,7 +1011,7 @@ bool DaemonConfig::save() const {
         return false;
     }
 #ifndef _WIN32
-    (void)::fchmod(fileno(fp), 0600);
+    (void)::fchmod(fileno(fp), 0666);
 #endif
     auto persisted = to_json();
     for (const auto& [name,prefs] : saved_listeners) {
