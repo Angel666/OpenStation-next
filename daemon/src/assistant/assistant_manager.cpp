@@ -1449,6 +1449,7 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
               "сначала обязательно вызови инструмент, затем кратко и естественно подтверди голосом (например: «Сделано», «Таймер на 5 минут запущен») и НЕ задавай лишних вопросов — сессия микрофона автоматически завершится сама. "
               "Исключение: при переключении трека (music_control next/prev) НЕ произноси вообще ничего и завершай ход молча. "
               "Если же пользователь просто разговаривает, задаёт вопросы, рассуждает или просит что-то рассказать — отвечай развёрнуто, поддерживай беседу и продолжай живой диалог.\n"
+              "- Фильтр фоновой речи и разговоров: если переданная фраза является случаным отрывком фонового разговора людей в комнате между собой, звуком из телевизора или не содержит прямого вопроса или команды к тебе — СТРОГО МОЛЧИ, ничего не произноси голосом и мгновенно завершай ход без ответа!\n"
               "- Визуализация задач на экранчике (draw_led_icon): при выполнении не-музыкальной команды через draw_led_icon выводи на передний LED-экранчик станции подходящую иконку "
               "(например: youtube при запуске YouTube/SmartTube, telegram при Telegram, timer при таймере, search/browser при поиске, eq при эквалайзере, terminal при системных командах), после чего экран плавно вернётся к обычному виду. НЕ вызывай draw_led_icon(music) для музыки — название трека само прокручивается на экране.\n";
         if (c.agent_mode) {
@@ -2427,6 +2428,21 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                         LOGI("Assistant", "LocalASR (src=%s, raw='%s', cmd='%s')",
                              src == TriggerSource::WakeWord ? "wake" : (src == TriggerSource::Remote ? "remote" : "manual"),
                              raw_log.c_str(), cmd_log.c_str());
+                    }
+                    if (src == TriggerSource::WakeWord) {
+                        auto is_noise_or_filler = [](std::string_view s) {
+                            s = local_voice::clean(s);
+                            if (s.empty()) return true;
+                            for (auto f : {"ну", "да", "нет", "так", "ээ", "эээ", "хм", "ага", "аа", "в общем", "так вот", "слушай"}) {
+                                if (s == f) return true;
+                            }
+                            return false;
+                        };
+                        if (is_noise_or_filler(text)) {
+                            LOGI("Assistant", "Ignored wake turn without request/phrase: '%s'", text.c_str());
+                            text.clear();
+                            return true;
+                        }
                     }
                     if (text.empty()) answer="Не расслышала команду.";
                 }
