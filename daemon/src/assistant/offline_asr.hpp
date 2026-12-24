@@ -20,7 +20,9 @@ public:
     // One process-wide recogniser: quick commands and keyboard dictation share the loaded model.
     static OfflineAsr& shared();
 
-    bool initialize(std::string& error);
+    bool initialize(std::string& error, const std::string& preferred_model = "auto");
+    bool reinitialize(std::string& error, const std::string& preferred_model = "auto");
+    std::string loaded_model_label() const;
     bool is_ready() const { return ready_.load(std::memory_order_acquire); }
     bool is_offline_model() const { return offline_model_.load(std::memory_order_acquire); }
     bool recognize(const std::vector<int16_t>& pcm, std::string& text, std::string& error);
@@ -44,6 +46,7 @@ public:
 
 private:
     friend class OfflineAsrStream;
+    bool initialize_unlocked(std::string& error, const std::string& preferred_model = "auto");
     struct Impl;
     std::unique_ptr<Impl> impl_;
     std::mutex mutex_;
@@ -51,6 +54,7 @@ private:
     std::atomic<bool> ready_{false};
     std::atomic<bool> offline_model_{false};
     std::atomic<int> priority_requests_{0};
+    std::string loaded_label_;
 };
 
 class OfflineAsrStream {

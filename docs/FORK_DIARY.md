@@ -128,11 +128,40 @@
 16. **Относительная громкость речи ассистента (+10%) и мягкое приглушение фонового контента (`main.cpp`, `YandexMusicPlayer.kt`, `RadioPlayer.kt`):**
     - **Причина проблемы:** Ранее при ответе ассистента фоновая музыка приглушалась до 16%, а ассистент отвечал на 100% от системного уровня, создаваярезкий 6-кратный скачок громкости голоса относительно затихшей музыки.
     - **Решение:** В `acb.set_visual_state` (`main.cpp`) в состоянии `Speaking`/`Listening` уровень усиления ассистента динамически устанавливается на $V_{\text{speech}} = \text{clamp}(V_{\text{content}} + 10\%, \ 5\%, \ 100\%)$ с полным возвратом к уровню контента в `Idle`. А коэффициент приглушения фоновой музыки в `YandexMusicPlayer.kt` и `RadioPlayer.kt` смягчён с `0.16f` до `0.45f` (приглушение до 45%), благодаря чему музыка плавно уходит на задний план без «паузы» и без резких скачков. Проверено на `192.168.1.134:5555`.
+17. **Гарантированная селективная остановка медиа и фонового видео при командах «стоп» / «остановись» / «хватит» (`main.cpp`, `assistant_manager.cpp`, `assistant_intents.hpp`, `quick_commands.hpp`, `live_turn_policy.hpp`):**
+    - **Причина проблемы:** Ранее при отдаваемой команде «стоп» если в лаунчере статус Яндекс Музыки был на паузе, демон отправлял остановку только в плеер Яндекса и завершал выполнение, не задевая активные видеоплееры в фоне (SmartTube, YouTube, VK Видео, Кинопоиск, IPTV, Lampa, браузеры). При диалоге с Gemini или вызове `stop_assistant` сессия ассистента закрывалась, а фоновое видео продолжить играть.
+    - **Решение:** Добавлена сквозная функция `perform_full_playback_stop()`, останавливающая радио, Яндекс Музыку, фоновое видео (`stop_active_video_playback_only()`) и посылающая системные клавиши `pause` / `stop`. Детектор `is_assistant_stop_request` расширен фразами *«стоп»*, *«остановись»*, *«хватит»*, *«замолчи»*, *«останови воспроизведение»*, а при любом запросе остановки во время хода вызывается `stop_assistant()`. Проверено на `192.168.1.134:5555`.
+18. **Поддержка модели локального ASR SenseVoice Small INT8 и селектор моделей в Web UI (`offline_asr.hpp/.cpp`, `config.hpp/.cpp`, `assistant_manager.cpp`, `web_ui/*`):**
+    - **Архитектура:** В `OfflineAsr` добавлена поддержка загрузки моделей SenseVoice Small INT8 через `SherpaOnnxOfflineSenseVoiceModelConfig` (с параметром языка `"auto"`) и динамического переключения локального ASR без перезапуска демона (`reinitialize`).
+    - **Модели:** Загружена и интегрирована официальная модель SenseVoice Small INT8 (`model.int8.onnx`, `tokens.txt`), размещена в `assets/alice/models/sensevoice-ru/` и загружена на Станцию в `/data/local/openstation/models/sensevoice-ru/` рядом с `Zipformer-RU v2`. Обновлены сценарии раскатки `scripts/deploy.ps1`.
+    - **Веб-интерфейс:** В Web UI добавлено выпадающее меню выбора локальной модели ASR (`asrModel`: `auto` — SenseVoice Small INT8 $\to$ Zipformer-RU v2 $\to$ Vosk; `sensevoice`, `zipformer`, `vosk`). Проверено на `192.168.1.134:5555`.
+19. **Устранение C++ дедлока при инициализации `OfflineAsr` и восстановление работы Web UI/API (`offline_asr.hpp/.cpp`):**
+    - **Причина проблемы:** Ранее `OfflineAsr::reinitialize` захватывал `std::lock_guard<std::mutex> lock(mutex_)` и затем напрямую вызывал `initialize`, который повторно запрашивал тот же нерекурсивный `mutex_`. Это вызвало дедлок главного потока в `apply_hw_config` при старте демона, не давая подняться `HttpServer` на порту 8080.
+    - **Решение:** Выделен метод `initialize_unlocked`, вызываемый без повторного захвата мьютекса. Демон `openstationd` пересобран и развёрнут на устройстве, REST API (`:8080/api/status`) и веб-панель полностью восстановлены. Проверено на `192.168.1.134:5555`.
 
 ---
 
 ## 3. Важные правила и особенности архитектуры
 
+### Правила сборки, деплоя и перезагрузки прошивки (для агентов):
+- **Сборка и подготовка бинарника `openstationd`:**
+  - После компиляции (`cmake --build daemon/build`) бинарник **обязан** быть обработан через `llvm-strip` или `aarch64-linux-android-strip` перед копированием в `firmware/openstationd` (для оптимизации размера и удаления отладочных символов).
+  - Бинарникам `firmware/openstationd` и `/data/local/openstation/openstationd` выставляются права `0755` (`chmod 755`).
+  - Все файлы конфигураций (`config.json`, `home_rules.json`, `home_history.json`) выставляются с правами `0666` (`chmod 666`), чтобы любые процессы (включая ADB shell и UI) могли их прочитать/записать без ошибок `Permission Denied` и блокировок `save_blocked_` / `load_error_`.
+- **SSH-доступ от Root (порт 2222):**
+  - Для root-доступа по SSH на порту 2222 используется рабочий SSH-ключ: `C:\Users\angel\.ssh\openstation_id_kit` (`ssh -o StrictHostKeyChecking=no -i C:\Users\angel\.ssh\openstation_id_kit -p 2222 root@192.168.1.134` или через `127.0.0.1` при `adb forward tcp:2222 tcp:2222`).
+- **Правильный запуск и перезагрузка `openstationd` от Root (UID 0):**
+  - **НИКОГДА** не оставлять `openstationd` работающим в фоне от пользователя `shell` (UID 2000)! Ручной запуск из ADB shell (`openstationd &`) запускает процесс от пользователя `shell`, у которого нет прав доступа к звуковым устройствам ALSA (`/dev/snd/*`), блочным устройствам `misc` и системным файлам.
+  - **Быстрый перезапуск без перезагрузки Станции:** Отправить запрос `POST http://127.0.0.1:8080/api/system/restart_daemon` или завершить процесс через `killall openstationd`. Фоновый системный сторож `osd-watchdog.sh` (`/vendor/bin/rc_local.sh`), работающий от **root**, автоматически подхватит и перезапустит `openstationd` с полными root-правами через 20 секунд.
+  - **Полный системный ребут:** Выполнить `adb reboot` (или `POST /api/system/reboot`). При старте Android инициализирующий скрипт `rc_local.sh` автоматически поднимет `openstationd` от **root** со всеми правами, доступом к ALSA и сторожем ADB.
+- **Обновление лаунчера (`OpenStationLauncher.apk`):**
+  - Сборка: `./gradlew assembleRelease` (`app/build/outputs/apk/release/app-release.apk`).
+  - Копировать в `firmware/OpenStationLauncher.apk` и ставить через `adb install -r firmware/OpenStationLauncher.apk`.
+  - Если после сброса/обновления на ТВ случайно запустился Мастер настроек, зафиксировать завершение через `POST /api/setup/complete` и вернуть Главный экран по UDP `{"cmd":"go_home"}` (порт 8086).
+- **Правило подтверждений от пользователя:**
+  - Перед внесением записей в дневник разработки, коммитом и пушем **ОБЯЗАТЕЛЬНО запрашивать явное подтверждение у пользователя** (пока пользователь не напишет «готов» / «делай коммит»).
+
+### Особенности функционала:
 - **Музыка vs Видео при выключении ТВ:** любые действия по остановке видео должны идти через `build_video_stop_plan(...)` (`tv_video_stop_policy.hpp`) и `stop_active_video_playback_only()` в `main.cpp`, чтобы не убивать `OpenStationMusic`, `OpenStationRadio`, Spotify и BT A2DP.
 - **Фоновые/быстрые команды vs Wake-команды:** не добавлять опасные команды (`выключи телевизор`, питание) в `kQuickPhrases` (`quick_commands.hpp`), чтобы они не срабатывали без wake-word от случайного разговора или звука из ТВ.
 - **OpenStationPalette:** `OpenStationTvTheme` поставляет `LocalOpenStationPalette` для всех TV Compose экранов и оверлеев; в `TvActionButton(Primary)` текст на кнопке тёмный (`0xFF07111F`), поэтому `accent` в любой теме обязан оставаться достаточно светлым.

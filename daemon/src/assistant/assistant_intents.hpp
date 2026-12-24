@@ -128,9 +128,24 @@ inline bool is_assistant_stop_request(const std::string& text) {
         }
     }
     if (!normalized.empty() && normalized.back() == ' ') normalized.pop_back();
-    return normalized == "выключись" || normalized == "алиса выключись" ||
-           normalized == "выключись пожалуйста" || normalized == "алиса выключись пожалуйста" ||
-           normalized == "пожалуйста выключись" || normalized == "алиса пожалуйста выключись";
+
+    auto strip_prefix = [](std::string_view s, std::string_view pfx) -> std::string_view {
+        if (s.size() > pfx.size() && s.substr(0, pfx.size()) == pfx) {
+            return s.substr(pfx.size());
+        }
+        return s;
+    };
+
+    std::string_view sv(normalized);
+    sv = strip_prefix(sv, "алиса ");
+    sv = strip_prefix(sv, "яндекс ");
+    sv = strip_prefix(sv, "пожалуйста ");
+
+    return sv == "выключись" || sv == "стоп" || sv == "хватит" ||
+           sv == "остановись" || sv == "замолчи" || sv == "отмена" ||
+           sv == "пока" || sv == "до свидания" || sv == "останови" ||
+           sv == "останови воспроизведение" || sv == "останови видео" ||
+           sv == "останови музыку";
 }
 
 inline bool block_power_tool_for_stop(bool stop_requested, const std::string& tool) {

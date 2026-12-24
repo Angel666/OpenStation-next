@@ -806,6 +806,7 @@ inline std::string format_live_tool_summary(const std::string& name,
     if (name == "type_text") return "Текст введён";
     if (name == "find_remote") return "Поиск пульта";
     if (name == "setup_remote") return "Настройка пульта";
+    if (name == "stop_assistant") return "Стоп";
     if (name == "device_power") {
         const std::string act = arg_str("action");
         if (act == "screen_sleep") return "Экран выключен";

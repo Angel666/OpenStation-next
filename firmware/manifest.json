@@ -4,12 +4,12 @@
     "version":  "2.0.3",
     "autonomous":  true,
     "changelog":  "OpenStation Max v2.0.3 — кнопка «Вернуть заводской misc» в веб-панели и на ТВ. Восстанавливается только сохранённый аппаратный профиль. Добавлены проверка резервной копии и подтверждение перед перезагрузкой. Если профиль не удалось определить, доступен ручной выбор. Пропажа звука сама по себе больше не служит основанием для рекомендации TI.",
-    "buildTimeUtc":  "2026-12-18T20:24:09Z",
+    "buildTimeUtc":  "2026-12-24T10:41:02Z",
     "files":  {
                   "daemon":  {
                                  "fileName":  "openstationd",
-                                 "size":  6169256,
-                                 "sha256":  "068479cf99a4bfdab53c5791db50e89b6f196a08474d9e6115474d036833bf92",
+                                 "size":  6608896,
+                                 "sha256":  "d2beb28367c84cf096f9b0f2b0b7bb6a3bea019f25139ef7ee6ad6a2edcf50c8",
                                  "url":  "https://github.com/Angel666/OpenStation-next/releases/download/v2.0.3/openstationd"
                              },
                   "bootlogod":  {
@@ -20,8 +20,8 @@
                                 },
                   "launcher":  {
                                    "fileName":  "OpenStationLauncher.apk",
-                                   "size":  42063602,
-                                   "sha256":  "3aa782b3ebf28bcfc60d29332b5d378ba9aadf561e4c95d711b382049a55a6b8",
+                                   "size":  44252697,
+                                   "sha256":  "62ba599f5ad6a90c25a54628dc22dd320b4be7c832b7f249d96290aa953d0ee9",
                                    "url":  "https://github.com/Angel666/OpenStation-next/releases/download/v2.0.3/OpenStationLauncher.apk"
                                },
                   "ime":  {

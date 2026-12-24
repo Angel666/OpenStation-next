@@ -287,6 +287,7 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_play_double, "next", true, false);
 
     if (!is_one_of(assistant.routing, {"live","hybrid","offline","pc","cloud"})) assistant.routing = "offline";
+    if (!is_one_of(assistant.asr_model, {"auto", "sensevoice", "zipformer", "vosk"})) assistant.asr_model = "auto";
     if (!is_one_of(assistant.local_reply_voice, {"screen", "clips", "tts"})) assistant.local_reply_voice = "screen";
     if (!is_one_of(assistant.live_command_reply, {"voice", "screen", "screen_chime", "silent"})) assistant.live_command_reply = "voice";
     utf8_truncate(assistant.pc_address, 40);
@@ -538,6 +539,7 @@ json::Value DaemonConfig::to_json() const {
     ast["enabled"] = Value::make_bool(assistant.enabled);
     ast["mode"] = Value::make_str(assistant.mode);
     ast["routing"] = Value::make_str(assistant.routing);
+    ast["asrModel"] = Value::make_str(assistant.asr_model);
     ast["localReplyVoice"] = Value::make_str(assistant.local_reply_voice);
     ast["liveCommandReply"] = Value::make_str(assistant.live_command_reply);
     ast["pcAddress"] = Value::make_str(assistant.pc_address);
@@ -789,6 +791,7 @@ void DaemonConfig::from_json(const json::Value& v) {
     if (auto* ast = v.get("assistant"); ast && ast->is_obj()) {
         if (auto* x = ast->get("enabled"); x && x->is_bool()) assistant.enabled = x->as_bool();
         if (auto* x = ast->get("routing"); x && x->is_str()) assistant.routing = x->as_str();
+        if (auto* x = ast->get("asrModel"); x && x->is_str()) assistant.asr_model = x->as_str();
         if (auto* x = ast->get("localReplyVoice"); x && x->is_str()) assistant.local_reply_voice = x->as_str();
         if (auto* x = ast->get("liveCommandReply"); x && x->is_str()) assistant.live_command_reply = x->as_str();
         if (auto* x = ast->get("pcAddress"); x && x->is_str()) assistant.pc_address = x->as_str();

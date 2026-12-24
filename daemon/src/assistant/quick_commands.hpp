@@ -46,6 +46,12 @@ inline constexpr QuickPhrase kQuickPhrases[] = {
     {"останови музыку", QuickCommand::Stop},
     {"остановим музыку", QuickCommand::Stop},
     {"стоп", QuickCommand::Stop},  // Stops a ringing alarm first, otherwise playback.
+    {"остановись", QuickCommand::Stop},
+    {"замолчи", QuickCommand::Stop},
+    {"останови", QuickCommand::Stop},
+    {"останови воспроизведение", QuickCommand::Stop},
+    {"выключись", QuickCommand::Stop},
+    {"пока", QuickCommand::Stop},
     {"хватит", QuickCommand::AlarmStop},
     {"выключи", QuickCommand::AlarmStop},
     {"отбой", QuickCommand::AlarmStop},

@@ -22,6 +22,7 @@ local.properties
 platform-tools/
 *.zip
 !firmware/bootanimation.zip
+assets/alice/models/sensevoice-ru/*.onnx
 
 # Service port ROM images & release archives (distributed via GitHub Releases)
 rom/*.img

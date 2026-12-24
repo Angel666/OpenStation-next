@@ -444,7 +444,7 @@ void AssistantManager::start_quick_command_worker() {
         if (!running_) return;
         std::string error;
         for (int attempt = 0; attempt < 3 && running_; ++attempt) {
-            local_asr_ready_ = local_asr_.initialize(error);
+            local_asr_ready_ = local_asr_.initialize(error, cfg_.asr_model);
             if (local_asr_ready_) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
@@ -504,8 +504,13 @@ void AssistantManager::update_config(const AssistantConfig& cfg) {
         const bool prev_stock = use_stock_wake_config(cfg_);
         const bool next_stock = use_stock_wake_config(cfg);
         reload_wake = (cfg.name != cfg_.name) || (cfg.wake_phrase != cfg_.wake_phrase) || (prev_stock != next_stock);
+        const bool reload_asr = (cfg.asr_model != cfg_.asr_model);
         cfg_ = cfg;
         sens = mic_sensitivity_;
+        if (reload_asr) {
+            std::string asr_err;
+            local_asr_.reinitialize(asr_err, cfg_.asr_model);
+        }
     }
     if (reload_wake) {
         std::lock_guard<std::mutex> slk(stock_mu_);
@@ -1433,6 +1438,7 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
               "«мои лайки/избранное» -> play_liked, «пауза/стоп» -> pause/stop, «открой яндекс музыку» -> open.\n"
               "- Умный дом и техника (Home Assistant / Zigbee): на команды управления бытовыми приборами и устройствами («поставь чайник», «включи/выключи чайник», «включи/выключи свет», «включи розетку») ВСЕГДА управляй устройством умного дома через ha_call_service, ha_get_states или zigbee_control, а НЕ таймером! Создавай таймер через manage_timer ТОЛЬКО если пользователь явно произнёс слово «таймер» (например «поставь таймер на 5 минут»).\n"
               "- Таймеры и будильники (manage_timer): если сейчас звенит таймер или будильник и пользователь говорит «стоп», «хватит», «выключи», «выключи таймер/будильник», сразу вызывай manage_timer(action=\"stop\").\n"
+              "- Остановка и выключение (stop_assistant, remote_control): если пользователь говорит «стоп», «остановись», «замолчи», «хватит», «пауза», «останови воспроизведение/видео/музыку» — ВСЕГДА сразу вызывай stop_assistant() или remote_control(action=\"stop\"), чтобы остановилось всё фоновое и активное воспроизведение (включая SmartTube, YouTube, ВК Видео, Кинопоиск, IPTV, браузеры, музыку и радио) и сессия завершилась.\n"
               "- Блютуз (bluetooth_control): на команды «включи блютуз», «включить блютуз», «подключи телефон по блютуз», «режим блютуз», «вруби блютуз» "
               "ВСЕГДА сразу вызывай bluetooth_control(action=\"discoverable\"). Колонка станет видимой на телефоне как OpenStation Max, и пользователь сможет "
               "транслировать музыку с телефона на Станцию (A2DP Sink). На «выключи блютуз», «отключи блютуз» вызывай bluetooth_control(action=\"disable\").\n"
@@ -2731,7 +2737,13 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
             // Fast local Bluetooth intent trigger
             std::string ul = utf8_to_lower_ru(u);
             self_stop_requested = is_assistant_stop_request(ul);
-            if (self_stop_requested) stop_after_turn = true;
+            if (self_stop_requested) {
+                stop_after_turn = true;
+                if (cb_.execute_tool) {
+                    json::Value empty_args = json::Value::make_obj();
+                    cb_.execute_tool("stop_assistant", empty_args);
+                }
+            }
             if (ul.find("включи блютуз") != std::string::npos ||
                 ul.find("включить блютуз") != std::string::npos ||
                 ul.find("подключи телефон") != std::string::npos ||
@@ -3373,7 +3385,13 @@ void AssistantManager::run_turn(uint64_t sid, TriggerSource src, std::string ini
                 model_turn_done = false;
                 awaiting_playback_drain = false;
                 self_stop_requested = is_assistant_stop_request(utf8_to_lower_ru(trim_str(t)));
-                if (self_stop_requested) stop_after_turn = true;
+                if (self_stop_requested) {
+                    stop_after_turn = true;
+                    if (cb_.execute_tool) {
+                        json::Value empty_args = json::Value::make_obj();
+                        cb_.execute_tool("stop_assistant", empty_args);
+                    }
+                }
                 set_state(AssistantState::Thinking);
                 if (!send_client_text(t)) {
                     set_error("Ошибка отправки текста в Gemini Live", src != TriggerSource::Text);

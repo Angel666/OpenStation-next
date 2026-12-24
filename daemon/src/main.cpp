@@ -803,6 +803,25 @@ int main(int argc, char** argv) {
         return stopped;
     };
 
+    auto perform_full_playback_stop = [&]() -> std::vector<std::string> {
+        if (is_udp_port_bound(8086)) {
+            auto payload = json::Value::make_obj();
+            payload["cmd"] = json::Value::make_str("radio_action");
+            payload["action"] = json::Value::make_str("STOP");
+            send_udp_json(8086, payload.dump(-1));
+        }
+        if (is_udp_port_bound(8086)) {
+            auto payload = json::Value::make_obj();
+            payload["cmd"] = json::Value::make_str("music_action");
+            payload["action"] = json::Value::make_str("STOP");
+            send_udp_json(8086, payload.dump(-1));
+        }
+        std::vector<std::string> stopped_video = stop_active_video_playback_only();
+        uinput.send_android_action("pause");
+        uinput.send_android_action("stop");
+        return stopped_video;
+    };
+
     repair_jtag_audio_conflict_if_needed();
     for (int attempt = 0; attempt < 25 && !g_stop.load(); ++attempt) {
         if (mixer.init(-1)) break;
@@ -2816,12 +2835,28 @@ int main(int argc, char** argv) {
             case QuickCommand::Next: player_action = "NEXT"; media_key = "next"; break;
             case QuickCommand::Previous: player_action = "PREV"; media_key = "prev"; break;
             case QuickCommand::Play: player_action = "RESUME"; media_key = "play"; break;
-            case QuickCommand::Pause: player_action = "PAUSE"; media_key = "pause"; break;
+            case QuickCommand::Pause: {
+                bool music_playing = false;
+                {
+                    std::lock_guard<std::mutex> lock(music_mu);
+                    music_playing = music_state.playing;
+                }
+                if (music_playing && is_udp_port_bound(8086)) {
+                    auto payload = json::Value::make_obj();
+                    payload["cmd"] = json::Value::make_str("music_action");
+                    payload["action"] = json::Value::make_str("PAUSE");
+                    send_udp_json(8086, payload.dump());
+                }
+                uinput.send_android_action("pause");
+                return;
+            }
             case QuickCommand::AlarmStop: {
                 RingingAlarm stopped;
                 if (stop_ringing_alarm(stopped)) {
                     leds.trigger_flash(0, 212, 255, 350);
+                    return;
                 }
+                perform_full_playback_stop();
                 return;
             }
             case QuickCommand::Stop: {
@@ -2830,9 +2865,8 @@ int main(int argc, char** argv) {
                     leds.trigger_flash(0, 212, 255, 350);
                     return;
                 }
-                player_action = "STOP";
-                media_key = "stop";
-                break;
+                perform_full_playback_stop();
+                return;
             }
             case QuickCommand::Seek: player_action = "SEEK_BY"; break;
             case QuickCommand::VideoNext: media_key = "next"; break;
@@ -4037,6 +4071,20 @@ int main(int argc, char** argv) {
         if (name == "remote_control" || name == "media_control") {
             std::string act = args.get("action") ? args.get("action")->as_str() : "";
             int repeat = args.get("repeat") ? std::clamp(args.get("repeat")->as_int(1), 1, 10) : 1;
+            if (act == "stop") {
+                RingingAlarm stopped_alarm;
+                stop_ringing_alarm(stopped_alarm);
+                std::vector<std::string> stopped_video = perform_full_playback_stop();
+                res["ok"] = Value::make_bool(true);
+                res["action"] = Value::make_str(act);
+                if (!stopped_video.empty()) {
+                    Value sv = Value::make_arr();
+                    for (const auto& pkg : stopped_video) sv.push(Value::make_str(pkg));
+                    res["stoppedVideo"] = std::move(sv);
+                }
+                res["stopSession"] = Value::make_bool(true);
+                return res;
+            }
             bool ok = false;
             for (int r = 0; r < repeat; ++r) {
                 if (r > 0) usleep(45000);
@@ -4285,6 +4333,7 @@ int main(int argc, char** argv) {
             } else if (act == "stop") {
                 player_act = "STOP";
                 uinput_act = "stop";
+                perform_full_playback_stop();
             } else if (act == "next") {
                 player_act = "NEXT";
                 uinput_act = "next";
@@ -4462,13 +4511,18 @@ int main(int argc, char** argv) {
             }
 
             if (act == "pause" || act == "stop") {
-                const bool sent = is_udp_port_bound(8086) && [&]() {
-                    Value payload = Value::make_obj();
-                    payload["cmd"] = Value::make_str("radio_action");
-                    payload["action"] = Value::make_str(act == "pause" ? "PAUSE" : "STOP");
-                    return send_udp_json(8086, payload.dump(-1));
-                }();
-                res["ok"] = Value::make_bool(sent);
+                if (act == "stop") {
+                    perform_full_playback_stop();
+                } else {
+                    if (is_udp_port_bound(8086)) {
+                        Value payload = Value::make_obj();
+                        payload["cmd"] = Value::make_str("radio_action");
+                        payload["action"] = Value::make_str("PAUSE");
+                        send_udp_json(8086, payload.dump(-1));
+                    }
+                    uinput.send_android_action("pause");
+                }
+                res["ok"] = Value::make_bool(true);
                 res["action"] = Value::make_str(act);
                 res["stopSession"] = Value::make_bool(true);
                 return res;
@@ -4792,7 +4846,15 @@ int main(int argc, char** argv) {
         }
 
         if (name == "stop_assistant") {
+            RingingAlarm stopped_alarm;
+            stop_ringing_alarm(stopped_alarm);
+            std::vector<std::string> stopped_video = perform_full_playback_stop();
             res["ok"] = Value::make_bool(true);
+            if (!stopped_video.empty()) {
+                Value sv = Value::make_arr();
+                for (const auto& pkg : stopped_video) sv.push(Value::make_str(pkg));
+                res["stoppedVideo"] = std::move(sv);
+            }
             res["stopSession"] = Value::make_bool(true);
             return res;
         }
@@ -4986,6 +5048,7 @@ int main(int argc, char** argv) {
     dsp_plugin->set_host_callbacks(std::move(dsp_host));
 
     plugins.init("/data/local/openstation/plugins", std::move(pcb));
+
     // Self-updating apps (Zona, APK stores) hand their update to the system installer, which on
     // Android 9 needs "install unknown apps" for that app; the station has no Settings screen to
     // grant it, so the update silently never installs. Grant the app-op once per user-installed

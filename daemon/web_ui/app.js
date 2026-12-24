@@ -574,6 +574,7 @@
         if (Number.isFinite(kwsThr)) ast.kwsThreshold = kwsThr;
       }
       ast.routing = $("astRouting").value;
+      if ($("astAsrModel")) ast.asrModel = $("astAsrModel").value;
       if ($("astLocalReplyVoice")) ast.localReplyVoice = $("astLocalReplyVoice").value;
       if ($("astLiveCommandReply")) ast.liveCommandReply = $("astLiveCommandReply").value;
       ast.pcAddress = $("astPcAddress").value.trim();
@@ -1436,8 +1437,9 @@
       if (populateInputs || (!saveTimer && !configPushInFlight && !dirtySections.size && !switchingListener)) {
         syncProfiles(c);
         syncCloud(c);
-        if (populateInputs || !["astPcAddress", "astPcModel", "astLocalReplyVoice", "astLiveCommandReply"].includes(document.activeElement?.id)) {
+        if (populateInputs || !["astPcAddress", "astPcModel", "astAsrModel", "astLocalReplyVoice", "astLiveCommandReply"].includes(document.activeElement?.id)) {
           $("astRouting").value = c.routing || "hybrid";
+          if ($("astAsrModel")) $("astAsrModel").value = c.asrModel || "auto";
           if ($("astLocalReplyVoice")) $("astLocalReplyVoice").value = c.localReplyVoice || "screen";
           if ($("astLiveCommandReply")) $("astLiveCommandReply").value = c.liveCommandReply || "voice";
           $("astPcAddress").value = c.pcAddress || "";
@@ -2238,7 +2240,7 @@
     "startupVolume", "startupMaxVolume", "actShort", "actLong", "remoteShort", "remoteLong", "remoteDouble",
     "remoteLeftLong", "remoteRightLong", "remoteBackLong", "remotePlayDouble",
     "rotaryInvert", "rotaryStep", "locCity", "locWeatherProvider", "locWeatherRefreshMin",
-    "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astLocalReplyVoice", "astLiveCommandReply", "astPcAddress", "astPcModel", "astVoice", "astModel",
+    "wyoEn", "wyoAlways", "astEnabled", "astMode", "astRouting", "astAsrModel", "astLocalReplyVoice", "astLiveCommandReply", "astPcAddress", "astPcModel", "astVoice", "astModel",
     "astPrompt", "astWakeEn", "astChime", "astQuickCommands", "astSearch", "astEchoGuard", "astFreeBargeIn", "astQuietWhisper", "astSpeakerRecognition",
     "astFollowUp", "astMaxSess", "otaAutoCheck", "otaSyncBootanim", "otaRepo", "otaBranch"
   ].forEach((id) => {

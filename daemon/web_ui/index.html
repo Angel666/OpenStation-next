@@ -622,6 +622,18 @@
               </div>
               <p class="hint">Как Gemini подтверждает выполненные команды в режимах «Станция + Gemini» и «Разговор с Gemini Live». Обычные ответы, погода, поиск и списки всегда озвучиваются голосом.</p>
             </div>
+            <div id="astAsrModelRow">
+              <div class="form-row">
+                <label for="astAsrModel">Модель локального распознавания (ASR)</label>
+                <select id="astAsrModel">
+                  <option value="auto">Автовыбор (SenseVoice Small INT8 / Zipformer-RU v2)</option>
+                  <option value="sensevoice">SenseVoice Small INT8 (Alibaba / ONNX)</option>
+                  <option value="zipformer">Zipformer-RU v2 (Sherpa Transducer)</option>
+                  <option value="vosk">ru-vosk-small (Vosk fallback)</option>
+                </select>
+              </div>
+              <p class="hint">Выберите локальную модель распознавания речи (ASR) на Станции. SenseVoice Small INT8 обеспечивает более высокую точность распознавания русской речи и шумов, Zipformer-RU v2 — быструю трансдьюсерную обработку.</p>
+            </div>
             <div id="astPcFields" hidden>
               <div class="form-row">
                 <label for="astPcAddress">Адрес ПК и порт</label>

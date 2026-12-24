@@ -17,6 +17,20 @@ bool file_readable(const std::string& p) {
     return ::access(p.c_str(), R_OK) == 0;
 }
 
+std::string find_sensevoice_dir(const char* data_dir, const char* sys_dir) {
+    for (const char* d : {data_dir, sys_dir}) {
+        const std::string dir(d);
+        if (file_readable(dir + "/encoder.int8.onnx") || file_readable(dir + "/joiner.int8.onnx")) {
+            continue;
+        }
+        if ((file_readable(dir + "/model.int8.onnx") || file_readable(dir + "/model.onnx")) &&
+            file_readable(dir + "/tokens.txt")) {
+            return dir;
+        }
+    }
+    return {};
+}
+
 std::string find_transducer_dir(const char* data_dir, const char* sys_dir) {
     for (const char* d : {data_dir, sys_dir}) {
         const std::string dir(d);
@@ -54,7 +68,7 @@ struct OfflineAsr::Impl {
     decltype(&SherpaOnnxGetOnlineStreamResult) result = nullptr;
     decltype(&SherpaOnnxDestroyOnlineRecognizerResult) destroy_result = nullptr;
 
-    // Offline (non-streaming) recognizer — zipformer-ru primary
+    // Offline (non-streaming) recognizer — sensevoice & zipformer-ru primary
     const SherpaOnnxOfflineRecognizer* off_recognizer = nullptr;
     decltype(&SherpaOnnxCreateOfflineRecognizer) off_create = nullptr;
     decltype(&SherpaOnnxDestroyOfflineRecognizer) off_destroy = nullptr;
@@ -82,8 +96,12 @@ OfflineAsr& OfflineAsr::shared() {
     return *inst;
 }
 
-bool OfflineAsr::initialize(std::string& error) {
+bool OfflineAsr::initialize(std::string& error, const std::string& preferred_model) {
     std::lock_guard<std::mutex> lock(mutex_);
+    return initialize_unlocked(error, preferred_model);
+}
+
+bool OfflineAsr::initialize_unlocked(std::string& error, const std::string& preferred_model) {
     if (impl_->recognizer || impl_->off_recognizer) return true;
 
     auto next = std::make_unique<Impl>();
@@ -105,20 +123,65 @@ bool OfflineAsr::initialize(std::string& error) {
         return dst != nullptr;
     };
 
-    const std::string zip_dir = find_transducer_dir(
-        "/data/local/openstation/models/zipformer-ru",
-        "/system/openstation/models/zipformer-ru");
-    if (!zip_dir.empty()) {
-        const bool syms_ok =
-            symbol(next->off_create, "SherpaOnnxCreateOfflineRecognizer") &&
-            symbol(next->off_destroy, "SherpaOnnxDestroyOfflineRecognizer") &&
-            symbol(next->off_create_stream, "SherpaOnnxCreateOfflineStream") &&
-            symbol(next->off_destroy_stream, "SherpaOnnxDestroyOfflineStream") &&
-            symbol(next->off_accept, "SherpaOnnxAcceptWaveformOffline") &&
-            symbol(next->off_decode, "SherpaOnnxDecodeOfflineStream") &&
-            symbol(next->off_result, "SherpaOnnxGetOfflineStreamResult") &&
-            symbol(next->off_destroy_result, "SherpaOnnxDestroyOfflineRecognizerResult");
-        if (syms_ok) {
+    const bool off_syms_ok =
+        symbol(next->off_create, "SherpaOnnxCreateOfflineRecognizer") &&
+        symbol(next->off_destroy, "SherpaOnnxDestroyOfflineRecognizer") &&
+        symbol(next->off_create_stream, "SherpaOnnxCreateOfflineStream") &&
+        symbol(next->off_destroy_stream, "SherpaOnnxDestroyOfflineStream") &&
+        symbol(next->off_accept, "SherpaOnnxAcceptWaveformOffline") &&
+        symbol(next->off_decode, "SherpaOnnxDecodeOfflineStream") &&
+        symbol(next->off_result, "SherpaOnnxGetOfflineStreamResult") &&
+        symbol(next->off_destroy_result, "SherpaOnnxDestroyOfflineRecognizerResult");
+
+    const bool want_sv = (preferred_model == "sensevoice" || preferred_model == "auto");
+    const bool want_zip = (preferred_model == "zipformer" || preferred_model == "auto");
+
+    if (off_syms_ok && want_sv) {
+        std::string sv_dir = find_sensevoice_dir(
+            "/data/local/openstation/models/sensevoice-ru",
+            "/system/openstation/models/sensevoice-ru");
+        if (sv_dir.empty()) {
+            sv_dir = find_sensevoice_dir(
+                "/data/local/openstation/models/sensevoice-small-ru",
+                "/system/openstation/models/sensevoice-small-ru");
+        }
+        if (!sv_dir.empty()) {
+            const std::string m_path = file_readable(sv_dir + "/model.int8.onnx")
+                                            ? (sv_dir + "/model.int8.onnx")
+                                            : (sv_dir + "/model.onnx");
+            const std::string tok_path = sv_dir + "/tokens.txt";
+            SherpaOnnxOfflineRecognizerConfig c{};
+            c.feat_config.sample_rate = 16000;
+            c.feat_config.feature_dim = 80;
+            c.model_config.sense_voice.model = m_path.c_str();
+            c.model_config.sense_voice.language = "auto";
+            c.model_config.sense_voice.use_itn = 1;
+            c.model_config.tokens = tok_path.c_str();
+            c.model_config.num_threads = 1;
+            c.model_config.provider = "cpu";
+            c.model_config.debug = 0;
+            c.decoding_method = "greedy_search";
+
+            next->off_recognizer = next->off_create(&c);
+            if (next->off_recognizer) {
+                next->use_offline = true;
+                impl_ = std::move(next);
+                loaded_label_ = "SenseVoice Small INT8";
+                offline_model_.store(true, std::memory_order_release);
+                ready_.store(true, std::memory_order_release);
+                error.clear();
+                LOGI("OfflineAsr", "Loaded SenseVoice Small INT8 offline ASR from %s", sv_dir.c_str());
+                return true;
+            }
+            LOGW("OfflineAsr", "Failed to create SenseVoice Small INT8 offline recognizer from %s", sv_dir.c_str());
+        }
+    }
+
+    if (off_syms_ok && (want_zip || preferred_model == "auto" || preferred_model == "sensevoice")) {
+        const std::string zip_dir = find_transducer_dir(
+            "/data/local/openstation/models/zipformer-ru",
+            "/system/openstation/models/zipformer-ru");
+        if (!zip_dir.empty()) {
             const std::string enc = zip_dir + "/encoder.int8.onnx";
             const std::string dec = zip_dir + "/decoder.onnx";
             const std::string join = zip_dir + "/joiner.int8.onnx";
@@ -131,7 +194,7 @@ bool OfflineAsr::initialize(std::string& error) {
             c.model_config.transducer.decoder = dec.c_str();
             c.model_config.transducer.joiner = join.c_str();
             c.model_config.tokens = tok.c_str();
-            c.model_config.num_threads = 2;
+            c.model_config.num_threads = 1;
             c.model_config.provider = "cpu";
             c.model_config.debug = 0;
             c.decoding_method = "greedy_search";
@@ -141,15 +204,16 @@ bool OfflineAsr::initialize(std::string& error) {
             if (next->off_recognizer) {
                 next->use_offline = true;
                 impl_ = std::move(next);
+                loaded_label_ = "Zipformer-RU v2";
                 offline_model_.store(true, std::memory_order_release);
                 ready_.store(true, std::memory_order_release);
                 error.clear();
-                LOGI("OfflineAsr", "Loaded zipformer-ru offline ASR from %s (threads=2)", zip_dir.c_str());
+                LOGI("OfflineAsr", "Loaded zipformer-ru offline ASR from %s", zip_dir.c_str());
                 return true;
             }
             LOGW("OfflineAsr", "Failed to create zipformer-ru offline recognizer, falling back to ru-vosk-small");
         } else {
-            LOGW("OfflineAsr", "Sherpa-ONNX offline symbols missing, falling back to ru-vosk-small");
+            LOGW("OfflineAsr", "Zipformer-RU model directory not found, falling back to ru-vosk-small");
         }
     }
 
@@ -198,11 +262,26 @@ bool OfflineAsr::initialize(std::string& error) {
     }
     next->use_offline = false;
     impl_ = std::move(next);
+    loaded_label_ = "ru-vosk-small";
     offline_model_.store(false, std::memory_order_release);
     ready_.store(true, std::memory_order_release);
     error.clear();
     LOGI("OfflineAsr", "Loaded ru-vosk-small online ASR from %s", vosk_dir.c_str());
     return true;
+}
+
+bool OfflineAsr::reinitialize(std::string& error, const std::string& preferred_model) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ready_.store(false, std::memory_order_release);
+    offline_model_.store(false, std::memory_order_release);
+    impl_.reset(new Impl());
+    loaded_label_.clear();
+    return initialize_unlocked(error, preferred_model);
+}
+
+std::string OfflineAsr::loaded_model_label() const {
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(mutex_));
+    return loaded_label_.empty() ? "uninitialized" : loaded_label_;
 }
 
 bool OfflineAsr::recognize(const std::vector<int16_t>& pcm, std::string& text, std::string& error) {

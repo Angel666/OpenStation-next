@@ -6,6 +6,12 @@ int main() {
     assert(is_assistant_stop_request("выключись"));
     assert(is_assistant_stop_request("алиса, выключись!"));
     assert(is_assistant_stop_request("алиса, пожалуйста выключись."));
+    assert(is_assistant_stop_request("стоп"));
+    assert(is_assistant_stop_request("алиса, стоп!"));
+    assert(is_assistant_stop_request("хватит"));
+    assert(is_assistant_stop_request("замолчи"));
+    assert(is_assistant_stop_request("остановись"));
+    assert(is_assistant_stop_request("останови воспроизведение"));
     assert(!is_assistant_stop_request("выключи телевизор"));
     assert(!is_assistant_stop_request("телевизор выключись"));
     assert(!is_assistant_stop_request("не выключись"));

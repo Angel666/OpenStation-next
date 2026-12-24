@@ -37,6 +37,10 @@ int main() {
     assert(quick_command_from_transcript("выключи радио").command == QuickCommand::RadioStop);
     assert(quick_command_from_transcript("выключи таймер!").command == QuickCommand::AlarmStop);
     assert(quick_command_from_transcript("стоп").command == QuickCommand::Stop);
+    assert(quick_command_from_transcript("остановись").command == QuickCommand::Stop);
+    assert(quick_command_from_transcript("замолчи").command == QuickCommand::Stop);
+    assert(quick_command_from_transcript("останови").command == QuickCommand::Stop);
+    assert(quick_command_from_transcript("останови воспроизведение").command == QuickCommand::Stop);
     assert(quick_command_from_transcript("стоп таймер").command == QuickCommand::AlarmStop);
     assert(quick_command_from_transcript("перемотай на двадцать одну секунду назад").seconds == -21);
     assert(quick_command_from_transcript("перемотай вперёд на сорок две секунды").seconds == 42);
