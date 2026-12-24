@@ -2415,6 +2415,11 @@ bool AssistantManager::route_turn(uint64_t sid, TriggerSource& src, std::string&
                                 text.clear();
                                 return true;
                             }
+                            if (!has_wake_prefix(lower_cap, name, true)) {
+                                LOGI("Assistant", "Ignored wake turn without wake phrase confirmation in ASR: '%s'", lower_cap.c_str());
+                                text.clear();
+                                return true;
+                            }
                         }
                         const auto cmd_lower = strip_wake_prefix(lower_cap, name, src == TriggerSource::WakeWord);
                         if (cmd_lower.empty()) {

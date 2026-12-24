@@ -4,12 +4,12 @@
     "version":  "2.0.3",
     "autonomous":  true,
     "changelog":  "OpenStation Max v2.0.3 — кнопка «Вернуть заводской misc» в веб-панели и на ТВ. Восстанавливается только сохранённый аппаратный профиль. Добавлены проверка резервной копии и подтверждение перед перезагрузкой. Если профиль не удалось определить, доступен ручной выбор. Пропажа звука сама по себе больше не служит основанием для рекомендации TI.",
-    "buildTimeUtc":  "2026-12-24T11:38:05Z",
+    "buildTimeUtc":  "2026-12-24T12:20:46Z",
     "files":  {
                   "daemon":  {
                                  "fileName":  "openstationd",
-                                 "size":  6605640,
-                                 "sha256":  "f2d46c7274fa73952d56de935d8d85a0889de710da7ad9e9d45994b20ae47060",
+                                 "size":  6606728,
+                                 "sha256":  "d4e9d198a3a641405a7b0723d08394c552f1c52e905e681b5a43e4c672e39450",
                                  "url":  "https://github.com/Angel666/OpenStation-next/releases/download/v2.0.3/openstationd"
                              },
                   "bootlogod":  {

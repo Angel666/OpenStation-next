@@ -96,6 +96,19 @@ inline std::string_view strip_wake_prefix(std::string_view s,
     }
     return s;
 }
+
+inline bool has_wake_prefix(std::string_view s,
+                            std::string_view name,
+                            bool allow_clipped_wake = true) {
+    s = clean(s);
+    if (s.empty()) return false;
+    const std::string_view rest = strip_wake_prefix(s, name, allow_clipped_wake);
+    if (rest.data() != s.data() || rest.size() != s.size()) {
+        return true;
+    }
+    const std::string_view lower_name = clean(name);
+    return (s == lower_name || s == "алиса" || s == "яндекс" || s == "алис" || s == "лиса");
+}
 inline int number(std::string_view s) {
     if (s == "ноль" || s == "0") return 0;
     if (s == "одна") return 1;
