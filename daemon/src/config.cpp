@@ -287,7 +287,7 @@ void DaemonConfig::sanitize_and_validate() {
     norm_action(input.remote_play_double, "next", true, false);
 
     if (!is_one_of(assistant.routing, {"live","hybrid","offline","pc","cloud"})) assistant.routing = "offline";
-    if (!is_one_of(assistant.asr_model, {"auto", "sensevoice", "zipformer", "vosk"})) assistant.asr_model = "auto";
+    if (!is_one_of(assistant.asr_model, {"auto", "zipformer", "vosk"})) assistant.asr_model = "auto";
     if (!is_one_of(assistant.local_reply_voice, {"screen", "clips", "tts"})) assistant.local_reply_voice = "screen";
     if (!is_one_of(assistant.live_command_reply, {"voice", "screen", "screen_chime", "silent"})) assistant.live_command_reply = "voice";
     utf8_truncate(assistant.pc_address, 40);

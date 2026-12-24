@@ -894,14 +894,12 @@ $assetSpecs = @(
     @{ Local = "$RootDir\assets\alice\models\zipformer-ru\decoder.onnx"; Remote = "/data/local/openstation/models/zipformer-ru/decoder.onnx"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\models\zipformer-ru\joiner.int8.onnx"; Remote = "/data/local/openstation/models/zipformer-ru/joiner.int8.onnx"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\models\zipformer-ru\tokens.txt"; Remote = "/data/local/openstation/models/zipformer-ru/tokens.txt"; Mode = "644" },
-    @{ Local = "$RootDir\assets\alice\models\sensevoice-ru\model.int8.onnx"; Remote = "/data/local/openstation/models/sensevoice-ru/model.int8.onnx"; Mode = "644" },
-    @{ Local = "$RootDir\assets\alice\models\sensevoice-ru\tokens.txt"; Remote = "/data/local/openstation/models/sensevoice-ru/tokens.txt"; Mode = "644" },
     @{ Local = "$RootDir\assets\alice\cacert.pem"; Remote = "/data/local/openstation/cacert.pem"; Mode = "644" },
     @{ Local = "$RootDir\assets\ym_app.tar.gz"; Remote = "/data/local/openstation/ym_app.tar.gz"; Mode = "644" }
 )
 
 $probeLines = @(
-    "mkdir -p /data/local/openstation/lib /data/local/openstation/models/ru-vosk-small /data/local/openstation/models/openwakeword /data/local/openstation/models/zipformer-ru /data/local/openstation/models/sensevoice-ru"
+    "mkdir -p /data/local/openstation/lib /data/local/openstation/models/ru-vosk-small /data/local/openstation/models/openwakeword /data/local/openstation/models/zipformer-ru"
 )
 foreach ($sp in $assetSpecs) {
     $r = $sp.Remote

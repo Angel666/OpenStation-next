@@ -17,20 +17,6 @@ bool file_readable(const std::string& p) {
     return ::access(p.c_str(), R_OK) == 0;
 }
 
-std::string find_sensevoice_dir(const char* data_dir, const char* sys_dir) {
-    for (const char* d : {data_dir, sys_dir}) {
-        const std::string dir(d);
-        if (file_readable(dir + "/encoder.int8.onnx") || file_readable(dir + "/joiner.int8.onnx")) {
-            continue;
-        }
-        if ((file_readable(dir + "/model.int8.onnx") || file_readable(dir + "/model.onnx")) &&
-            file_readable(dir + "/tokens.txt")) {
-            return dir;
-        }
-    }
-    return {};
-}
-
 std::string find_transducer_dir(const char* data_dir, const char* sys_dir) {
     for (const char* d : {data_dir, sys_dir}) {
         const std::string dir(d);
@@ -133,51 +119,9 @@ bool OfflineAsr::initialize_unlocked(std::string& error, const std::string& pref
         symbol(next->off_result, "SherpaOnnxGetOfflineStreamResult") &&
         symbol(next->off_destroy_result, "SherpaOnnxDestroyOfflineRecognizerResult");
 
-    const bool want_sv = (preferred_model == "sensevoice" || preferred_model == "auto");
     const bool want_zip = (preferred_model == "zipformer" || preferred_model == "auto");
 
-    if (off_syms_ok && want_sv) {
-        std::string sv_dir = find_sensevoice_dir(
-            "/data/local/openstation/models/sensevoice-ru",
-            "/system/openstation/models/sensevoice-ru");
-        if (sv_dir.empty()) {
-            sv_dir = find_sensevoice_dir(
-                "/data/local/openstation/models/sensevoice-small-ru",
-                "/system/openstation/models/sensevoice-small-ru");
-        }
-        if (!sv_dir.empty()) {
-            const std::string m_path = file_readable(sv_dir + "/model.int8.onnx")
-                                            ? (sv_dir + "/model.int8.onnx")
-                                            : (sv_dir + "/model.onnx");
-            const std::string tok_path = sv_dir + "/tokens.txt";
-            SherpaOnnxOfflineRecognizerConfig c{};
-            c.feat_config.sample_rate = 16000;
-            c.feat_config.feature_dim = 80;
-            c.model_config.sense_voice.model = m_path.c_str();
-            c.model_config.sense_voice.language = "auto";
-            c.model_config.sense_voice.use_itn = 1;
-            c.model_config.tokens = tok_path.c_str();
-            c.model_config.num_threads = 1;
-            c.model_config.provider = "cpu";
-            c.model_config.debug = 0;
-            c.decoding_method = "greedy_search";
-
-            next->off_recognizer = next->off_create(&c);
-            if (next->off_recognizer) {
-                next->use_offline = true;
-                impl_ = std::move(next);
-                loaded_label_ = "SenseVoice Small INT8";
-                offline_model_.store(true, std::memory_order_release);
-                ready_.store(true, std::memory_order_release);
-                error.clear();
-                LOGI("OfflineAsr", "Loaded SenseVoice Small INT8 offline ASR from %s", sv_dir.c_str());
-                return true;
-            }
-            LOGW("OfflineAsr", "Failed to create SenseVoice Small INT8 offline recognizer from %s", sv_dir.c_str());
-        }
-    }
-
-    if (off_syms_ok && (want_zip || preferred_model == "auto" || preferred_model == "sensevoice")) {
+    if (off_syms_ok && want_zip) {
         const std::string zip_dir = find_transducer_dir(
             "/data/local/openstation/models/zipformer-ru",
             "/system/openstation/models/zipformer-ru");
