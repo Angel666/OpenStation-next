@@ -3115,7 +3115,9 @@ int main(int argc, char** argv) {
                "; микрофон: " + std::string(c.audio.mic_muted ? "выкл" : "вкл") +
                " (чувствительность " + std::to_string(c.audio.mic_sensitivity) + "%)\n";
         if (!c.home_assistant.url.empty() && !c.home_assistant.token.empty()) {
-            ctx += "- Home Assistant подключён (" + c.home_assistant.url + "): для получения списка устройств/датчиков/сцен и их состояний ВСЕГДА вызывай ha_get_states, а для управления — ha_call_service.\n";
+            ctx += "- Home Assistant подключён (" + c.home_assistant.url + "): для списка устройств/состояний вызывай ha_get_states, "
+                   "для истории и графиков — ha_get_history, для потребления энергии/статистики — ha_get_statistics, "
+                   "для вычислений Jinja2 — ha_render_template, для управления — ha_call_service, для событий — ha_fire_event.\n";
         } else {
             ctx += "- Home Assistant не настроен (URL/токен не заданы в разделе «Умный дом»).\n";
         }
@@ -4803,6 +4805,70 @@ int main(int argc, char** argv) {
             if (r.body.get("ok") && r.body.get("ok")->as_bool(false)) {
                 leds.trigger_task_icon("sparkle", 80, 220, 255, 3600);
                 r.body["stopSession"] = Value::make_bool(true);
+            }
+            return r.body;
+        }
+
+        if (name == "ha_get_history") {
+            HomeAssistantConfig ha;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mu);
+                ha = cfg.home_assistant;
+            }
+            std::string entity_id = args.get("entity_id") ? args.get("entity_id")->as_str() : "";
+            std::string start_time = args.get("start_time") ? args.get("start_time")->as_str() : "";
+            std::string end_time = args.get("end_time") ? args.get("end_time")->as_str() : "";
+            int hours = args.get("hours") ? args.get("hours")->as_int(24) : 24;
+            return openstation::ha_fetch_history_with(
+                ha, openstation::http_perform, entity_id, start_time, end_time, hours, 40, &g_stop).body;
+        }
+
+        if (name == "ha_get_statistics") {
+            HomeAssistantConfig ha;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mu);
+                ha = cfg.home_assistant;
+            }
+            std::string entity_id = args.get("entity_id") ? args.get("entity_id")->as_str() : "";
+            if (entity_id.empty() && args.get("statistic_id")) {
+                entity_id = args.get("statistic_id")->as_str();
+            }
+            std::string period = args.get("period") ? args.get("period")->as_str() : "day";
+            std::string start_time = args.get("start_time") ? args.get("start_time")->as_str() : "";
+            std::string end_time = args.get("end_time") ? args.get("end_time")->as_str() : "";
+            return openstation::ha_fetch_statistics_with(
+                ha, openstation::http_perform, entity_id, period, start_time, end_time, &g_stop).body;
+        }
+
+        if (name == "ha_render_template") {
+            HomeAssistantConfig ha;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mu);
+                ha = cfg.home_assistant;
+            }
+            std::string tmpl = args.get("template") ? args.get("template")->as_str() : "";
+            return openstation::ha_render_template_with(
+                ha, openstation::http_perform, tmpl, &g_stop).body;
+        }
+
+        if (name == "ha_fire_event") {
+            HomeAssistantConfig ha;
+            {
+                std::lock_guard<std::mutex> lk(cfg_mu);
+                ha = cfg.home_assistant;
+            }
+            std::string event_type = args.get("event_type") ? args.get("event_type")->as_str() : "";
+            Value extra = Value::make_obj();
+            if (const auto* dj = args.get("event_data_json"); dj && dj->is_str() && !dj->as_str().empty()) {
+                Value parsed;
+                if (json::Parser::parse(dj->as_str(), parsed) && parsed.is_obj()) {
+                    extra = std::move(parsed);
+                }
+            }
+            auto r = openstation::ha_fire_event_with(
+                ha, openstation::http_perform, event_type, &extra, &g_stop);
+            if (r.body.get("ok") && r.body.get("ok")->as_bool(false)) {
+                leds.trigger_task_icon("sparkle", 80, 220, 255, 3600);
             }
             return r.body;
         }

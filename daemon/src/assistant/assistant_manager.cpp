@@ -1436,7 +1436,12 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
               "Для перемотки («перемотай на 30 секунд вперёд», «перемотай на 20 секунд назад», «отмотай на минуту назад», «сначала/в начало») сразу вызывай music_control(action=\"seek\", seconds=30 / -20 / -60, либо position_sec=0) МОЛЧА и завершай ход. "
               "Для «лайк/нравится» -> like, «дизлайк/не нравится» -> dislike, "
               "«мои лайки/избранное» -> play_liked, «пауза/стоп» -> pause/stop, «открой яндекс музыку» -> open.\n"
-              "- Умный дом и техника (Home Assistant / Zigbee): на команды управления бытовыми приборами и устройствами («поставь чайник», «включи/выключи чайник», «включи/выключи свет», «включи розетку») ВСЕГДА управляй устройством умного дома через ha_call_service, ha_get_states или zigbee_control, а НЕ таймером! Создавай таймер через manage_timer ТОЛЬКО если пользователь явно произнёс слово «таймер» (например «поставь таймер на 5 минут»).\n"
+              "- Умный дом и техника (Home Assistant / Zigbee): на команды управления бытовыми приборами и устройствами («поставь чайник», «включи/выключи свет», «включи розетку») ВСЕГДА управляй устройством умного дома через ha_call_service, ha_get_states или zigbee_control. "
+              "Для получения истории измерений (например «какая температура была ночью», «как менялось давление») вызывай ha_get_history. "
+              "Для подсчёта энергопотребления, выработки солнечных панелей, расхода воды или подсчёта статистики за период («сколько электроэнергии потребили вчера», «сколько нажгли за месяц») вызывай ha_get_statistics. "
+              "Для произвольных вычислений и Jinja2-шаблонов вызывай ha_render_template. "
+              "Для генерации пользовательских событий вызывай ha_fire_event. "
+              "НЕ создавай таймер через manage_timer при командах умного дома! Создавай таймер ТОЛЬКО если пользователь явно произнёс слово «таймер» (например «поставь таймер на 5 минут»).\n"
               "- Таймеры и будильники (manage_timer): если сейчас звенит таймер или будильник и пользователь говорит «стоп», «хватит», «выключи», «выключи таймер/будильник», сразу вызывай manage_timer(action=\"stop\").\n"
               "- Остановка и выключение (stop_assistant, remote_control): если пользователь говорит «стоп», «остановись», «замолчи», «хватит», «пауза», «останови воспроизведение/видео/музыку» — ВСЕГДА сразу вызывай stop_assistant() или remote_control(action=\"stop\"), чтобы остановилось всё фоновое и активное воспроизведение (включая SmartTube, YouTube, ВК Видео, Кинопоиск, IPTV, браузеры, музыку и радио) и сессия завершилась.\n"
               "- Блютуз (bluetooth_control): на команды «включи блютуз», «включить блютуз», «подключи телефон по блютуз», «режим блютуз», «вруби блютуз» "
@@ -1998,6 +2003,57 @@ json::Value AssistantManager::build_setup_json(const AssistantConfig& c, bool an
             "Control any configured Home Assistant entity or run a scene/script/automation.",
             std::move(p),
             {"domain", "service", "entity_id"},
+            nb));
+    }
+
+    {
+        Value p = Value::make_obj();
+        p["entity_id"] = make_prop("STRING", "Target Home Assistant entity_id e.g. sensor.power, sensor.temperature, sensor.solar_energy");
+        p["start_time"] = make_prop("STRING", "Optional start time: 'today', 'yesterday', '24h_ago', '7d_ago', '30d_ago', or ISO 8601 string");
+        p["end_time"] = make_prop("STRING", "Optional end time: ISO 8601 string or 'now'");
+        p["hours"] = make_prop("INTEGER", "Optional hours history period e.g. 24 for last 24h, 12, 48");
+        decls.push(make_func_decl(
+            "ha_get_history",
+            "Get historical state changes and min/max/average/delta stats for any Home Assistant sensor or entity over a time period.",
+            std::move(p),
+            {"entity_id"},
+            nb));
+    }
+
+    {
+        Value p = Value::make_obj();
+        p["entity_id"] = make_prop("STRING", "Target sensor or statistic_id e.g. sensor.electricity_meter, sensor.solar_energy, sensor.outdoor_temperature");
+        p["period"] = make_enum_prop("Aggregation timeframe", {"5minute", "hour", "day", "week", "month"});
+        p["start_time"] = make_prop("STRING", "Optional start time e.g. 'today', 'yesterday', '7d_ago', '30d_ago', or ISO 8601 string");
+        p["end_time"] = make_prop("STRING", "Optional end time e.g. ISO 8601 string or 'now'");
+        decls.push(make_func_decl(
+            "ha_get_statistics",
+            "Calculate consumption totals, energy deltas, min/max/average statistics for Home Assistant sensors (energy, solar, power, temperature).",
+            std::move(p),
+            {"entity_id"},
+            nb));
+    }
+
+    {
+        Value p = Value::make_obj();
+        p["template"] = make_prop("STRING", "Jinja2 Home Assistant template string e.g. {{ states('sensor.power') }}");
+        decls.push(make_func_decl(
+            "ha_render_template",
+            "Evaluate any Jinja2 template on Home Assistant to perform custom calculations or state queries.",
+            std::move(p),
+            {"template"},
+            nb));
+    }
+
+    {
+        Value p = Value::make_obj();
+        p["event_type"] = make_prop("STRING", "Custom event_type to fire e.g. custom_button_click, user_arrived");
+        p["event_data_json"] = make_prop("STRING", "Optional JSON string with event data parameters");
+        decls.push(make_func_decl(
+            "ha_fire_event",
+            "Fire a custom event on Home Assistant event bus to trigger custom automations.",
+            std::move(p),
+            {"event_type"},
             nb));
     }
 
